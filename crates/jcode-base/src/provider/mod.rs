@@ -28,6 +28,7 @@ mod routing;
 mod selection;
 mod startup;
 mod state;
+mod vision_fusion;
 
 use crate::auth;
 use crate::message::{Message, ToolDefinition};
@@ -79,6 +80,7 @@ pub(crate) use routing::{
     anthropic_api_key_route_availability, anthropic_oauth_route_availability,
 };
 pub use model_router::{RoutingDecision, TurnSignals};
+pub use vision_fusion::{count_images, fuse_images, messages_contain_images};
 
 /// Process-wide handle to the live agent provider.
 ///

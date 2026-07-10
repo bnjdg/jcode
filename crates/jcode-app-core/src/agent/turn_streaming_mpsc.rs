@@ -200,6 +200,30 @@ impl Agent {
             } else {
                 &messages_with_memory
             };
+
+            // Vision fusion: if the active model doesn't support images and
+            // fusion is configured, preprocess image blocks via a vision model
+            // sidecall before sending to the base model.
+            let fusion_config = &crate::config::config().provider.fusion;
+            let fused_messages: Vec<Message>;
+            let send_messages: &[Message] = if fusion_config.enabled
+                && !fusion_config.vision_model.is_empty()
+                && !self.provider.supports_image_input()
+                && crate::provider::messages_contain_images(send_messages)
+            {
+                crate::logging::info("Vision fusion: processing images via sidecall");
+                fused_messages = crate::provider::fuse_images(
+                    send_messages,
+                    self.provider.as_ref(),
+                    &fusion_config.vision_model,
+                    fusion_config.max_images,
+                )
+                .await;
+                &fused_messages
+            } else {
+                send_messages
+            };
+
             let provider = Arc::clone(&self.provider);
             // Capture the model id the request was issued with. A provider may
             // transparently switch models mid-request (e.g. Anthropic's retired

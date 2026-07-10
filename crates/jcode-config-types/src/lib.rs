@@ -1262,6 +1262,10 @@ pub struct ProviderConfig {
     /// tool-only continuation, etc.). Default: disabled.
     #[serde(default)]
     pub model_routing: ModelRoutingConfig,
+    /// Vision fusion configuration (`[provider.fusion]`). When enabled, images
+    /// sent to a non-vision model are preprocessed by a vision model sidecall.
+    #[serde(default)]
+    pub fusion: FusionConfig,
 }
 
 impl Default for ProviderConfig {
@@ -1282,6 +1286,7 @@ impl Default for ProviderConfig {
             model_picker_providers: None,
             stream_idle_timeout_secs: 180,
             model_routing: ModelRoutingConfig::default(),
+            fusion: FusionConfig::default(),
         }
     }
 }
@@ -1675,4 +1680,44 @@ fn default_long_context_threshold() -> usize {
 
 fn default_route_tool_continuations() -> bool {
     true
+}
+
+// ---------------------------------------------------------------------------
+// Vision Fusion
+// ---------------------------------------------------------------------------
+
+/// Configuration for vision fusion (`[provider.fusion]`).
+///
+/// When enabled, jcode intercepts image content blocks before sending to a
+/// model that doesn't support image input. The image is sent to a separate
+/// vision model (via a lightweight sidecall), the vision model returns a text
+/// description, and the description replaces the image block in the original
+/// message. The base model then processes the text-only message normally.
+///
+/// Inspired by CCR Fusion: `GLM-5.2 + GLM-5V-Turbo = GLM-5.2V`.
+///
+/// ```toml
+/// [provider.fusion]
+/// enabled = true
+/// vision_model = "glm-5v-turbo"
+/// ```
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct FusionConfig {
+    /// Master switch for vision fusion. When `false` (default), images are
+    /// either sent directly (if the model supports them) or silently dropped.
+    pub enabled: bool,
+    /// Vision model to use for the image-description sidecall. This model must
+    /// be available on the same provider and support image input. Examples:
+    /// `"glm-5v-turbo"`, `"gpt-5.4"`, `"claude-sonnet-4-6"`.
+    #[serde(default)]
+    pub vision_model: String,
+    /// Maximum images to process per turn. Turns with more images than this
+    /// will have excess images dropped (not processed). Default 10.
+    #[serde(default = "default_fusion_max_images")]
+    pub max_images: usize,
+}
+
+fn default_fusion_max_images() -> usize {
+    10
 }

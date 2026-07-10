@@ -97,6 +97,29 @@ impl Agent {
             } else {
                 &messages_with_memory
             };
+
+            // Vision fusion: preprocess images via a vision model sidecall when
+            // the active model doesn't support image input.
+            let fusion_config = &crate::config::config().provider.fusion;
+            let fused_messages: Vec<Message>;
+            let send_messages: &[Message] = if fusion_config.enabled
+                && !fusion_config.vision_model.is_empty()
+                && !self.provider.supports_image_input()
+                && crate::provider::messages_contain_images(send_messages)
+            {
+                crate::logging::info("Vision fusion: processing images via sidecall");
+                fused_messages = crate::provider::fuse_images(
+                    send_messages,
+                    self.provider.as_ref(),
+                    &fusion_config.vision_model,
+                    fusion_config.max_images,
+                )
+                .await;
+                &fused_messages
+            } else {
+                send_messages
+            };
+
             let prompt_has_recent_tool_result = Self::messages_end_with_tool_result(send_messages);
             self.last_status_detail = None;
 
