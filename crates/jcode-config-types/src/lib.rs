@@ -1569,40 +1569,72 @@ pub struct LaunchHotkeysConfig {
 
 /// A single named route in `[model_routing.routes]`.
 ///
-/// Each route assigns a model spec (and optionally a provider pin) to a named
-/// task role. The router matches the current turn's signals against enabled
-/// routes and, on a match, temporarily switches the active model for that
-/// single completion call.
+/// Each route assigns one or more model specs to a named task role. The router
+/// matches the current turn's signals against enabled routes and, on a match,
+/// temporarily switches the active model for that single completion call.
 ///
-/// Example TOML:
+/// ## Single model
 /// ```toml
-/// [model_routing]
-/// enabled = true
-///
 /// [model_routing.routes.fast]
 /// model = "gpt-5.5"
 /// description = "Good for code search, file triage, summaries, small edits"
+/// ```
 ///
-/// [model_routing.routes.reasoning]
-/// model = "claude-opus-4-8"
-/// description = "Good for complex architecture analysis, large refactor planning"
+/// ## Multiple models with strategy
+/// ```toml
+/// [model_routing.routes.fast]
+/// models = ["gpt-5.4-mini", "gpt-5.5", "claude-haiku-4-5"]
+/// strategy = "cheapest"
+/// description = "Good for code search, file triage, summaries"
 ///
 /// [model_routing.routes.long_context]
-/// model = "gemini-2.5-pro"
-/// description = "Good for reading large logs, long documents, repo-scale context"
+/// models = ["glm-5.2", "gemini-2.5-pro"]
+/// strategy = "round_robin"
+/// description = "Good for reading large logs, long documents"
 /// ```
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(default)]
 pub struct ModelRouteConfig {
-    /// Model spec to switch to when this route is selected (e.g. `"gpt-5.5"`,
-    /// `"claude-opus-4-8"`, `"gemini-2.5-pro"`). Can include a provider prefix
-    /// like `"openai-api:gpt-5.5"` or `"zai:glm-5.2"`.
+    /// Single model spec (mutually exclusive with `models`). When both are set,
+    /// `models` takes precedence. Can include a provider prefix like
+    /// `"openai-api:gpt-5.5"` or `"zai:glm-5.2"`.
     pub model: String,
+    /// List of model specs for multi-model routing. When set, the `strategy`
+    /// field determines which model is selected from this list on each call.
+    /// Takes precedence over `model` when non-empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub models: Vec<String>,
+    /// Selection strategy when `models` has multiple entries:
+    /// - `"first"` (default): always use the first model in the list.
+    /// - `"cheapest"`: sort by estimated per-call cost and pick the cheapest.
+    ///   Falls back to `"first"` when pricing data is unavailable.
+    /// - `"round_robin"`: cycle through models across calls for load balancing.
+    #[serde(default = "default_route_strategy")]
+    pub strategy: String,
     /// Human-readable description of what this route is good for, shown in the
     /// model picker and routing status UI. Mirrors the claude-code-router
     /// description-based naming convention.
     #[serde(default)]
     pub description: String,
+}
+
+/// Default strategy for multi-model routes.
+fn default_route_strategy() -> String {
+    "first".to_string()
+}
+
+impl ModelRouteConfig {
+    /// Returns the effective model list: `models` if non-empty, otherwise
+    /// wraps the single `model` in a one-element vec (or empty if both unset).
+    pub fn effective_models(&self) -> Vec<&str> {
+        if !self.models.is_empty() {
+            self.models.iter().map(String::as_str).collect()
+        } else if !self.model.is_empty() {
+            vec![self.model.as_str()]
+        } else {
+            Vec::new()
+        }
+    }
 }
 
 /// Top-level `[model_routing]` configuration.
