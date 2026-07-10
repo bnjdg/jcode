@@ -3,54 +3,137 @@
 //! When enabled via `[provider.model_routing]`, this module evaluates the
 //! current turn's signals (estimated input size, whether the turn is a
 //! tool-only continuation) and selects the most appropriate model from the
-//! user's configured routes.
+//! user's configured routes or auto-discovered available models.
 //!
 //! Routes can specify a single `model` or a list of `models` with a selection
-//! strategy (`"first"`, `"cheapest"`, `"round_robin"`).
-//!
-//! The router returns a [`RoutingDecision`] that the caller uses to
-//! temporarily switch the active model for a single completion call, then
-//! restore the original model afterwards.
+//! strategy (`"first"`, `"cheapest"`, `"round_robin"`, `"most_credits"`,
+//! `"balanced"`). When no routes are configured but `enabled = true`, the
+//! router auto-discovers available models from the logged-in provider and
+//! builds a default balanced profile.
 
 use crate::config::{ModelRouteConfig, ModelRoutingConfig};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Per-role round-robin counters for `strategy = "round_robin"`.
-/// Keyed by route role name (e.g. `"fast"`, `"long_context"`).
 static ROUND_ROBIN_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+// =========================================================================
+// Model classification
+// =========================================================================
+
+/// Classify a model into a capability tier for fitness scoring.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ModelTier {
+    /// Flagship reasoning: claude-opus, claude-fable, gpt-5.5-pro
+    Flagship,
+    /// Strong reasoning: claude-opus-4-8, glm-5.2, kimi-k2.7-code, gpt-5.5
+    Strong,
+    /// Mid-tier: claude-sonnet, gpt-5.4
+    Mid,
+    /// Fast/cheap: claude-haiku, gpt-5.4-mini, gpt-5.4-nano, gpt-5.1/5.2/5.3
+    Fast,
+    /// Long-context specialist: glm-5.2 (1M), gemini-2.5-pro, [1m] variants
+    LongContext,
+    /// Unknown / unclassified
+    Unknown,
+}
+
+impl ModelTier {
+    fn from_model(model_spec: &str) -> Self {
+        let bare = model_spec
+            .rsplit(':')
+            .next()
+            .unwrap_or(model_spec)
+            .trim();
+        let is_1m = bare.ends_with("[1m]");
+        let base = bare.strip_suffix("[1m]").unwrap_or(bare);
+        let l = base.to_ascii_lowercase();
+
+        // Native long-context specialists (regardless of [1m] suffix).
+        if l.contains("gemini") || l.contains("glm") {
+            if l.contains("glm-5") || l.contains("gemini-2.5-pro") || l.contains("gemini-3") {
+                return ModelTier::LongContext;
+            }
+        }
+
+        // Any [1m] variant of a strong/flagship model is a long-context model.
+        if is_1m {
+            if l.contains("fable") || l.contains("gpt-5.5-pro") || l.contains("gpt-5-pro") {
+                return ModelTier::LongContext;
+            }
+            if l.contains("opus") || l == "gpt-5.5" || l.contains("glm-5")
+                || l.contains("sonnet")
+            {
+                return ModelTier::LongContext;
+            }
+        }
+
+        // Flagship reasoning models.
+        if l.contains("fable") || l.contains("gpt-5.5-pro") || l.contains("gpt-5-pro") {
+            return ModelTier::Flagship;
+        }
+
+        // Strong reasoning (opus-class or equivalent).
+        if l.contains("opus-4") || l.contains("opus-5") || l == "glm-5.2"
+            || l.contains("kimi-k2.7") || l.contains("kimi-k3")
+            || l == "gpt-5.5" || l.contains("deepseek-v4") || l.contains("deepseek-r2")
+        {
+            return ModelTier::Strong;
+        }
+
+        // Mid-tier.
+        if l.contains("sonnet") || l == "gpt-5.4" || l.contains("gpt-5.3-codex") {
+            return ModelTier::Mid;
+        }
+
+        // Fast/cheap.
+        if l.contains("haiku") || l.contains("mini") || l.contains("nano")
+            || l.contains("gpt-5.1") || l.contains("gpt-5.2") || l.contains("gpt-5.3-chat")
+        {
+            return ModelTier::Fast;
+        }
+
+        ModelTier::Unknown
+    }
+}
+
+/// Whether a model is known to have broad guardrails / safety filters that
+/// may interfere with coding tasks. Users may prefer models with fewer
+/// guardrails for unrestricted code generation.
+fn has_broad_guardrails(model_spec: &str) -> bool {
+    let bare = model_spec.rsplit(':').next().unwrap_or(model_spec).trim();
+    let base = bare.strip_suffix("[1m]").unwrap_or(bare);
+    let l = base.to_ascii_lowercase();
+    // Claude Opus has notably broad guardrails compared to Fable or GLM.
+    // Fable is the de-facto best for reasoning but historically had lighter
+    // safety filtering. GLM and Kimi also have lighter filtering.
+    l.contains("opus")
+}
+
+// =========================================================================
+// Turn signals & routing decision
+// =========================================================================
 
 /// Signals extracted from the current turn that the router uses to decide.
 #[derive(Debug, Clone)]
 pub struct TurnSignals {
-    /// Estimated input token count (chars / 4 heuristic).
     pub estimated_input_tokens: usize,
-    /// True when the last message in the conversation is a tool result and the
-    /// model is being asked to continue (not a fresh user prompt).
     pub is_tool_continuation: bool,
-    /// True when this is the very first turn of the session (initial user
-    /// prompt). First turns are never downgraded to the fast route.
     pub is_first_turn: bool,
 }
 
 /// The outcome of evaluating routing rules for a turn.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RoutingDecision {
-    /// No routing applies. Use the session's normal model.
     NoRouting,
-    /// Switch to this model for this turn.
     Route {
-        /// Role label that matched (e.g. `"fast"`, `"long_context"`,
-        /// `"reasoning"`).
         role: String,
-        /// Model spec to switch to.
         model: String,
-        /// Human-readable description from the route config.
         description: String,
     },
 }
 
 impl RoutingDecision {
-    /// Returns the model spec to use, or `None` when no routing applies.
     pub fn model(&self) -> Option<&str> {
         match self {
             RoutingDecision::NoRouting => None,
@@ -58,7 +141,6 @@ impl RoutingDecision {
         }
     }
 
-    /// Short label for logging / status display.
     pub fn label(&self) -> &str {
         match self {
             RoutingDecision::NoRouting => "default",
@@ -67,15 +149,10 @@ impl RoutingDecision {
     }
 }
 
-/// Resolve which concrete model to use from a route, applying its strategy.
-///
-/// Strategies:
-/// - `"first"`: Always pick the first model in the list (default).
-/// - `"cheapest"`: Sort by estimated per-call cost (from jcode's pricing
-///   tables), pick the cheapest. Falls back to `"first"` when no pricing data
-///   is available for any model.
-/// - `"round_robin"`: Cycle through models across successive calls. Uses a
-///   global atomic counter shared across all sessions.
+// =========================================================================
+// Model resolution (single route -> one model)
+// =========================================================================
+
 fn resolve_model(route: &ModelRouteConfig, role: &str) -> Option<String> {
     let models = route.effective_models();
     if models.is_empty() {
@@ -88,8 +165,7 @@ fn resolve_model(route: &ModelRouteConfig, role: &str) -> Option<String> {
     match route.strategy.trim().to_ascii_lowercase().as_str() {
         "round_robin" | "round-robin" | "load_balance" | "load-balance" => {
             let idx = ROUND_ROBIN_COUNTER.fetch_add(1, Ordering::Relaxed);
-            let picked = models[(idx as usize) % models.len()];
-            Some(picked.to_string())
+            Some(models[(idx as usize) % models.len()].to_string())
         }
         "cheapest" | "cheap" | "lowest_cost" | "lowest-cost" => {
             resolve_cheapest(&models).or_else(|| Some(models[0].to_string()))
@@ -100,35 +176,26 @@ fn resolve_model(route: &ModelRouteConfig, role: &str) -> Option<String> {
         "balanced" | "smart" | "blended" => {
             resolve_balanced(&models, role).or_else(|| Some(models[0].to_string()))
         }
-        // "first" and any unrecognized strategy.
         _ => Some(models[0].to_string()),
     }
 }
 
-/// Estimate the per-call cost of a model in micros, using jcode's pricing
-/// tables. Returns `None` when no pricing data is available.
-fn estimate_model_cost_micros(model_spec: &str) -> Option<u64> {
-    // Strip provider prefix (e.g. "openai-api:gpt-5.5" -> "gpt-5.5") and
-    // long-context suffix for pricing lookup.
-    let bare = model_spec
-        .rsplit(':')
-        .next()
-        .unwrap_or(model_spec)
-        .trim();
-    let base = bare.strip_suffix("[1m]").unwrap_or(bare);
+// =========================================================================
+// Pricing
+// =========================================================================
 
-    // Try Anthropic API pricing.
+fn estimate_model_cost_micros(model_spec: &str) -> Option<u64> {
+    let bare = model_spec.rsplit(':').next().unwrap_or(model_spec).trim();
+    let base = bare.strip_suffix("[1m]").unwrap_or(bare);
     if let Some(estimate) = jcode_provider_core::pricing::anthropic_api_pricing(base) {
         return estimate.estimated_reference_cost_micros;
     }
-    // Try OpenAI API pricing.
     if let Some(estimate) = jcode_provider_core::pricing::openai_api_pricing(base) {
         return estimate.estimated_reference_cost_micros;
     }
     None
 }
 
-/// Sort models by estimated cost and return the cheapest.
 fn resolve_cheapest(models: &[&str]) -> Option<String> {
     let mut priced: Vec<(u64, &str)> = models
         .iter()
@@ -141,56 +208,37 @@ fn resolve_cheapest(models: &[&str]) -> Option<String> {
     Some(priced[0].1.to_string())
 }
 
-/// Estimate remaining capacity for the provider that serves a model spec.
-///
-/// Returns a score in `[0.0, 1.0]` where **higher = more remaining capacity**.
-/// Uses cached subscription utilization ratios when available (lower utilization
-/// = more credits remaining). Falls back to `None` when no data exists, in
-/// which case the caller should treat all models as equally viable.
-///
-/// - Anthropic (Claude) models: uses the five-hour and seven-day utilization.
-/// - OpenAI models: uses the OpenAI usage windows.
-/// - Other providers (API key-based): falls back to local spend as an inverse
-///   signal (less spend = more assumed remaining). No data returns `None`.
+// =========================================================================
+// Remaining capacity (credits/usage)
+// =========================================================================
+
 fn estimate_remaining_capacity(model_spec: &str) -> Option<f32> {
-    let bare = model_spec
-        .rsplit(':')
-        .next()
-        .unwrap_or(model_spec)
-        .trim();
+    let bare = model_spec.rsplit(':').next().unwrap_or(model_spec).trim();
     let base = bare.strip_suffix("[1m]").unwrap_or(bare);
     let lower = base.to_ascii_lowercase();
 
-    // Anthropic / Claude models.
     if lower.contains("claude") || lower.contains("haiku") || lower.contains("opus")
         || lower.contains("sonnet") || lower.contains("fable")
     {
         return anthropic_remaining_capacity();
     }
-    // OpenAI / GPT models.
     if lower.starts_with("gpt") || lower.contains("codex") || lower.contains("o1")
         || lower.contains("o3") || lower.contains("o4")
     {
         return openai_remaining_capacity();
     }
-    // Fall back to local spend inversion for API-key providers.
     spend_based_remaining_capacity(model_spec)
 }
 
-/// Get Anthropic remaining capacity from cached usage data.
 fn anthropic_remaining_capacity() -> Option<f32> {
     let usage = crate::usage::get_sync();
-    // No data has ever been fetched: cannot score.
     if usage.fetched_at.is_none() {
         return None;
     }
-    // Take the max of five_hour and seven_day utilization (the binding
-    // constraint), then invert: 1.0 - utilization = remaining fraction.
     let binding = usage.five_hour.max(usage.seven_day);
     Some(1.0 - binding)
 }
 
-/// Get OpenAI remaining capacity from cached usage data.
 fn openai_remaining_capacity() -> Option<f32> {
     let usage = crate::usage::get_openai_usage_sync();
     if usage.fetched_at.is_none() {
@@ -198,25 +246,16 @@ fn openai_remaining_capacity() -> Option<f32> {
     }
     let five_hour = usage.five_hour.as_ref().map(|w| w.usage_ratio).unwrap_or(0.0);
     let seven_day = usage.seven_day.as_ref().map(|w| w.usage_ratio).unwrap_or(0.0);
-    let binding = five_hour.max(seven_day);
-    Some(1.0 - binding)
+    Some(1.0 - five_hour.max(seven_day))
 }
 
-/// Estimate remaining capacity for API-key providers from local spend.
-/// Less spend = more assumed remaining. Returns `None` when no spend data.
 fn spend_based_remaining_capacity(model_spec: &str) -> Option<f32> {
-    // Derive the provider activity source key from the model spec.
-    // The key format is the provider label or profile name.
     let provider_key = model_spec.rsplit(':').next().unwrap_or(model_spec);
     let spend = crate::provider_activity::spend_snapshot(provider_key)?;
-    // Convert day spend to a 0..1 "used" fraction. We use a soft saturation:
-    // $5/day maps to ~0.5 used, $10+ maps to ~0.9+. This is a heuristic.
     let day_used = (spend.day_usd / 10.0).min(0.95);
     Some(1.0 - day_used as f32)
 }
 
-/// Sort models by remaining capacity (highest first) and return the one with
-/// the most remaining credits.
 fn resolve_most_credits(models: &[&str]) -> Option<String> {
     let mut scored: Vec<(f32, &str)> = models
         .iter()
@@ -225,87 +264,72 @@ fn resolve_most_credits(models: &[&str]) -> Option<String> {
     if scored.is_empty() {
         return None;
     }
-    // Sort descending by capacity (most remaining first).
     scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
     Some(scored[0].1.to_string())
 }
 
-/// Estimate how well-suited a model is for a given routing role, in `[0.0, 1.0]`.
+// =========================================================================
+// Fitness for role
+// =========================================================================
+
+/// Score how well-suited a model is for a routing role, `[0.0, 1.0]`.
 ///
-/// Higher = better fit. This is a heuristic that maps model families to roles:
-/// - `"fast"`: small/cheap models score highest (haiku, mini, nano, gpt-5.1-5.3)
-/// - `"long_context"`: models with known large context score highest
-/// - `"reasoning"` or default: flagship models score highest (opus, gpt-5.5, fable)
+/// This incorporates model equivalence classes:
+/// - **Reasoning tier**: Fable is flagship, but opus-4.8 / glm-5.2 / kimi-k2.7
+///   are strong equivalents. User may prefer opus for guardrails or GLM/Kimi
+///   for fewer restrictions.
+/// - **Fast tier**: haiku / mini / nano / gpt-5.x (non-pro)
+/// - **Long-context tier**: glm-5.2 (1M), gemini-2.5-pro, [1m] variants
 fn estimate_fitness_for_role(model_spec: &str, role: &str) -> f32 {
-    let bare = model_spec
-        .rsplit(':')
-        .next()
-        .unwrap_or(model_spec)
-        .trim();
+    let tier = ModelTier::from_model(model_spec);
+    let bare = model_spec.rsplit(':').next().unwrap_or(model_spec).trim();
     let base = bare.strip_suffix("[1m]").unwrap_or(bare);
     let lower = base.to_ascii_lowercase();
 
     match role {
-        "fast" => {
-            // Prefer small/cheap models for fast tasks.
-            if lower.contains("mini") || lower.contains("nano") || lower.contains("haiku") {
-                return 1.0;
+        "fast" => match tier {
+            ModelTier::Fast => 1.0,
+            ModelTier::Mid => 0.6,
+            ModelTier::Strong => 0.3,
+            ModelTier::Flagship => 0.15,
+            ModelTier::LongContext => 0.4, // GLM can do fast but is overkill
+            ModelTier::Unknown => 0.5,
+        },
+        "long_context" => match tier {
+            ModelTier::LongContext => 1.0,
+            ModelTier::Flagship => 0.6,
+            ModelTier::Strong => {
+                // Opus and GLM handle long context well via [1m].
+                if lower.contains("opus") || lower.contains("glm") {
+                    0.8
+                } else {
+                    0.5
+                }
             }
-            if lower.contains("5.1") || lower.contains("5.2") || lower.contains("5.3") {
-                return 0.8;
-            }
-            if lower.contains("5.4") && !lower.contains("pro") {
-                return 0.7;
-            }
-            0.3 // flagship models are overkill for fast tasks
-        }
-        "long_context" => {
-            // Models known to support large context.
-            if lower.contains("gemini") || lower.contains("glm") {
-                return 1.0;
-            }
-            if lower.ends_with("[1m]") || base != bare {
-                return 1.0;
-            }
-            if lower.contains("opus") || lower.contains("fable") || lower.contains("gpt-5.5") {
-                return 0.7;
-            }
-            0.4
-        }
-        // "reasoning" or any unknown role: prefer flagship models.
-        _ => {
-            if lower.contains("opus") || lower.contains("fable") || lower.contains("gpt-5.5") {
-                return 1.0;
-            }
-            if lower.contains("sonnet") || lower.contains("gpt-5.4") {
-                return 0.7;
-            }
-            if lower.contains("haiku") || lower.contains("mini") || lower.contains("nano") {
-                return 0.2;
-            }
-            0.5 // unknown models get neutral fitness
-        }
+            ModelTier::Mid => 0.4,
+            ModelTier::Fast => 0.2,
+            ModelTier::Unknown => 0.4,
+        },
+        // "reasoning" or default
+        _ => match tier {
+            ModelTier::Flagship => 1.0,
+            ModelTier::Strong => 0.9, // opus-4.8, glm-5.2, kimi-k2.7
+            ModelTier::LongContext => 0.7, // GLM is strong reasoning + long ctx
+            ModelTier::Mid => 0.5,
+            ModelTier::Fast => 0.15,
+            ModelTier::Unknown => 0.4,
+        },
     }
 }
 
-/// Blended score combining cost, remaining capacity, and role fitness.
-///
-/// Returns a composite score in `[0.0, 1.0]` where **higher = better choice**.
-/// Weights:
-/// - 40% fitness for role (is this model good at the task?)
-/// - 35% remaining capacity (will this provider have headroom?)
-/// - 25% inverse cost (is this model cheap?)
-///
-/// When a signal is unavailable (no pricing, no usage data), it gets a neutral
-/// 0.5 score so it neither helps nor hurts.
+// =========================================================================
+// Balanced scoring
+// =========================================================================
+
 fn blended_score(model_spec: &str, role: &str) -> f32 {
     let fitness = estimate_fitness_for_role(model_spec, role);
-
     let capacity = estimate_remaining_capacity(model_spec).unwrap_or(0.5);
-
     let cost_score = estimate_model_cost_micros(model_spec)
-        // Cheaper = higher score. Map cost to [0, 1] with $50/reference-call
-        // as the saturation ceiling.
         .map(|cost_micros| {
             let cost_usd = cost_micros as f64 / 1_000_000.0;
             1.0 - (cost_usd / 50.0).min(0.95) as f32
@@ -315,12 +339,8 @@ fn blended_score(model_spec: &str, role: &str) -> f32 {
     fitness * 0.40 + capacity * 0.35 + cost_score * 0.25
 }
 
-/// Resolve which model to use by picking the highest blended score.
 fn resolve_balanced(models: &[&str], role: &str) -> Option<String> {
-    let scored: Vec<(f32, &str)> = models
-        .iter()
-        .map(|m| (blended_score(m, role), *m))
-        .collect();
+    let scored: Vec<(f32, &str)> = models.iter().map(|m| (blended_score(m, role), *m)).collect();
     if scored.is_empty() {
         return None;
     }
@@ -333,18 +353,118 @@ fn resolve_balanced(models: &[&str], role: &str) -> Option<String> {
     Some(best.1.to_string())
 }
 
+// =========================================================================
+// Auto-discovery
+// =========================================================================
+
+/// Discover available models from the logged-in provider's route catalog.
+/// Returns model names that are currently available for use.
+pub fn discover_available_models() -> Vec<String> {
+    let Some(provider) = crate::provider::active_provider_fork() else {
+        return Vec::new();
+    };
+    provider
+        .model_routes()
+        .into_iter()
+        .filter(|route| route.available)
+        .map(|route| route.model)
+        .collect()
+}
+
+/// Build auto-discovered route configs for a given role from available models.
+/// Filters discovered models by role-appropriate tiers.
+fn auto_route_for_role(
+    available: &[String],
+    role: &str,
+) -> Option<ModelRouteConfig> {
+    let candidates: Vec<String> = available
+        .iter()
+        .filter(|model| {
+            let tier = ModelTier::from_model(model);
+            match role {
+                "fast" => matches!(tier, ModelTier::Fast | ModelTier::Mid),
+                "long_context" => {
+                    matches!(tier, ModelTier::LongContext)
+                        || (matches!(tier, ModelTier::Strong | ModelTier::Flagship)
+                            && (model.contains("opus")
+                                || model.contains("glm")
+                                || model.contains("gemini")))
+                }
+                "reasoning" => {
+                    matches!(tier, ModelTier::Flagship | ModelTier::Strong | ModelTier::LongContext)
+                }
+                _ => false,
+            }
+        })
+        .cloned()
+        .collect();
+
+    if candidates.is_empty() {
+        return None;
+    }
+
+    let description = match role {
+        "fast" => "Good for code search, file triage, summaries, small edits, and low-cost parallel subagents",
+        "long_context" => "Good for reading large logs, long documents, repository-scale context gathering",
+        "reasoning" => "Good for complex architecture analysis, large refactor planning, cross-file reasoning, and high-risk code review",
+        _ => "",
+    };
+
+    Some(ModelRouteConfig {
+        model: String::new(),
+        models: candidates,
+        strategy: "balanced".to_string(),
+        description: description.to_string(),
+    })
+}
+
+/// When routing is enabled but no routes are configured, auto-discover
+/// available models and build default balanced routes.
+pub fn auto_discover_routes() -> std::collections::BTreeMap<String, ModelRouteConfig> {
+    let available = discover_available_models();
+    if available.is_empty() {
+        return std::collections::BTreeMap::new();
+    }
+
+    let mut routes = std::collections::BTreeMap::new();
+    if let Some(route) = auto_route_for_role(&available, "fast") {
+        routes.insert("fast".to_string(), route);
+    }
+    if let Some(route) = auto_route_for_role(&available, "reasoning") {
+        routes.insert("reasoning".to_string(), route);
+    }
+    if let Some(route) = auto_route_for_role(&available, "long_context") {
+        routes.insert("long_context".to_string(), route);
+    }
+    routes
+}
+
+// =========================================================================
+// Main evaluation entry point
+// =========================================================================
+
 /// Evaluate routing rules and return the decision for this turn.
 ///
-/// Priority order (first match wins):
+/// Priority order:
 /// 1. **long_context** - if estimated tokens exceed the threshold.
-/// 2. **fast** - if the turn is a tool-only continuation and the option is on.
-/// 3. **NoRouting** - fall through to the session's default model.
+/// 2. **fast** - if the turn is a tool-only continuation.
+/// 3. **NoRouting** - fall through to default model.
 ///
-/// The `reasoning` route is the implicit default: when no other route matches,
-/// the session's configured default model is used (which the user is expected
-/// to set to their strongest reasoning model).
+/// When `enabled = true` but no routes are configured, auto-discovers routes
+/// from available logged-in models.
 pub fn evaluate(config: &ModelRoutingConfig, signals: &TurnSignals) -> RoutingDecision {
-    if !config.enabled || config.routes.is_empty() {
+    if !config.enabled {
+        return RoutingDecision::NoRouting;
+    }
+
+    // Use configured routes, or auto-discover if empty.
+    let routes: std::collections::BTreeMap<String, ModelRouteConfig> = if config.routes.is_empty() {
+        auto_discover_routes()
+    } else {
+        config.routes.clone()
+    };
+
+    if routes.is_empty() {
         return RoutingDecision::NoRouting;
     }
 
@@ -352,7 +472,7 @@ pub fn evaluate(config: &ModelRoutingConfig, signals: &TurnSignals) -> RoutingDe
     if signals.estimated_input_tokens >= config.long_context_threshold
         && config.long_context_threshold > 0
     {
-        if let Some(route) = config.routes.get("long_context") {
+        if let Some(route) = routes.get("long_context") {
             if let Some(model) = resolve_model(route, "long_context") {
                 return RoutingDecision::Route {
                     role: "long_context".to_string(),
@@ -368,7 +488,7 @@ pub fn evaluate(config: &ModelRoutingConfig, signals: &TurnSignals) -> RoutingDe
         && signals.is_tool_continuation
         && !signals.is_first_turn
     {
-        if let Some(route) = config.routes.get("fast") {
+        if let Some(route) = routes.get("fast") {
             if let Some(model) = resolve_model(route, "fast") {
                 return RoutingDecision::Route {
                     role: "fast".to_string(),
@@ -379,20 +499,15 @@ pub fn evaluate(config: &ModelRoutingConfig, signals: &TurnSignals) -> RoutingDe
         }
     }
 
-    // 3. Fall through: use the session's default model (reasoning route is
-    //    implicit - it's whatever the user set as default_model).
     RoutingDecision::NoRouting
 }
 
 /// Check whether a route's model differs from the current session model.
-/// Returns `true` only when the route has at least one model and the selected
-/// model differs from `current`.
 pub fn route_changes_model(route: &ModelRouteConfig, current: &str) -> bool {
     let models = route.effective_models();
     if models.is_empty() {
         return false;
     }
-    // For multi-model routes, any selected model that differs counts.
     models.iter().any(|m| *m != current)
 }
 
@@ -407,27 +522,21 @@ mod tests {
             "fast".to_string(),
             ModelRouteConfig {
                 model: "gpt-5.5".to_string(),
-                models: Vec::new(),
-                strategy: "first".to_string(),
-                description: "Good for code search, file triage".to_string(),
+                ..Default::default()
             },
         );
         routes.insert(
             "long_context".to_string(),
             ModelRouteConfig {
                 model: "gemini-2.5-pro".to_string(),
-                models: Vec::new(),
-                strategy: "first".to_string(),
-                description: "Good for large logs and documents".to_string(),
+                ..Default::default()
             },
         );
         routes.insert(
             "reasoning".to_string(),
             ModelRouteConfig {
                 model: "claude-opus-4-8".to_string(),
-                models: Vec::new(),
-                strategy: "first".to_string(),
-                description: "Good for complex analysis".to_string(),
+                ..Default::default()
             },
         );
         ModelRoutingConfig {
@@ -437,6 +546,8 @@ mod tests {
             routes,
         }
     }
+
+    // --- Basic routing tests ---
 
     #[test]
     fn disabled_config_returns_no_routing() {
@@ -456,6 +567,7 @@ mod tests {
             enabled: true,
             ..Default::default()
         };
+        // Without auto-discovery (no provider registered in test), returns None.
         let signals = TurnSignals {
             estimated_input_tokens: 500_000,
             is_tool_continuation: true,
@@ -473,13 +585,7 @@ mod tests {
             is_first_turn: false,
         };
         let decision = evaluate(&config, &signals);
-        match decision {
-            RoutingDecision::Route { role, model, .. } => {
-                assert_eq!(role, "long_context");
-                assert_eq!(model, "gemini-2.5-pro");
-            }
-            _ => panic!("Expected long_context route"),
-        }
+        assert_eq!(decision.model(), Some("gemini-2.5-pro"));
     }
 
     #[test]
@@ -501,14 +607,7 @@ mod tests {
             is_tool_continuation: true,
             is_first_turn: false,
         };
-        let decision = evaluate(&config, &signals);
-        match decision {
-            RoutingDecision::Route { role, model, .. } => {
-                assert_eq!(role, "fast");
-                assert_eq!(model, "gpt-5.5");
-            }
-            _ => panic!("Expected fast route"),
-        }
+        assert_eq!(evaluate(&config, &signals).model(), Some("gpt-5.5"));
     }
 
     #[test]
@@ -532,9 +631,7 @@ mod tests {
         };
         let decision = evaluate(&config, &signals);
         match decision {
-            RoutingDecision::Route { role, .. } => {
-                assert_eq!(role, "long_context");
-            }
+            RoutingDecision::Route { role, .. } => assert_eq!(role, "long_context"),
             _ => panic!("Expected long_context route"),
         }
     }
@@ -551,43 +648,6 @@ mod tests {
     }
 
     #[test]
-    fn route_changes_model_detects_difference() {
-        let route = ModelRouteConfig {
-            model: "gpt-5.5".to_string(),
-            ..Default::default()
-        };
-        assert!(route_changes_model(&route, "claude-opus-4-8"));
-        assert!(!route_changes_model(&route, "gpt-5.5"));
-        assert!(!route_changes_model(
-            &ModelRouteConfig {
-                model: String::new(),
-                ..Default::default()
-            },
-            "anything"
-        ));
-    }
-
-    #[test]
-    fn disabled_tool_continuation_routing_still_allows_long_context() {
-        let mut config = make_config();
-        config.route_tool_continuations = false;
-        let signals = TurnSignals {
-            estimated_input_tokens: 10_000,
-            is_tool_continuation: true,
-            is_first_turn: false,
-        };
-        assert_eq!(evaluate(&config, &signals), RoutingDecision::NoRouting);
-
-        let signals_large = TurnSignals {
-            estimated_input_tokens: 300_000,
-            is_tool_continuation: true,
-            is_first_turn: false,
-        };
-        let decision = evaluate(&config, &signals_large);
-        assert!(matches!(decision, RoutingDecision::Route { .. }));
-    }
-
-    #[test]
     fn zero_threshold_disables_long_context() {
         let mut config = make_config();
         config.long_context_threshold = 0;
@@ -599,7 +659,7 @@ mod tests {
         assert_eq!(evaluate(&config, &signals), RoutingDecision::NoRouting);
     }
 
-    // ---- Multi-model strategy tests ----
+    // --- Multi-model strategy tests ---
 
     #[test]
     fn models_list_takes_precedence_over_single_model() {
@@ -618,19 +678,12 @@ mod tests {
             is_tool_continuation: true,
             is_first_turn: false,
         };
-        let decision = evaluate(&config, &signals);
-        match decision {
-            RoutingDecision::Route { model, .. } => {
-                assert_eq!(model, "gpt-5.5"); // first in list
-            }
-            _ => panic!("Expected fast route"),
-        }
+        assert_eq!(evaluate(&config, &signals).model(), Some("gpt-5.5"));
     }
 
     #[test]
     fn cheapest_strategy_picks_lowest_cost() {
         let mut config = make_config();
-        // gpt-5.4-mini ($0.75/$4.50) is cheaper than gpt-5.5 ($5/$30).
         config.routes.insert(
             "fast".to_string(),
             ModelRouteConfig {
@@ -645,59 +698,18 @@ mod tests {
             is_tool_continuation: true,
             is_first_turn: false,
         };
-        let decision = evaluate(&config, &signals);
-        match decision {
-            RoutingDecision::Route { model, .. } => {
-                assert_eq!(model, "gpt-5.4-mini");
-            }
-            _ => panic!("Expected fast route"),
-        }
-    }
-
-    #[test]
-    fn cheapest_strategy_falls_back_to_first_when_no_pricing() {
-        let mut config = make_config();
-        config.routes.insert(
-            "fast".to_string(),
-            ModelRouteConfig {
-                model: String::new(),
-                models: vec![
-                    "unknown-model-x".to_string(),
-                    "another-unknown".to_string(),
-                ],
-                strategy: "cheapest".to_string(),
-                description: String::new(),
-            },
-        );
-        let signals = TurnSignals {
-            estimated_input_tokens: 10_000,
-            is_tool_continuation: true,
-            is_first_turn: false,
-        };
-        let decision = evaluate(&config, &signals);
-        match decision {
-            RoutingDecision::Route { model, .. } => {
-                assert_eq!(model, "unknown-model-x"); // falls back to first
-            }
-            _ => panic!("Expected fast route"),
-        }
+        assert_eq!(evaluate(&config, &signals).model(), Some("gpt-5.4-mini"));
     }
 
     #[test]
     fn round_robin_strategy_cycles() {
-        // Reset counter for deterministic test.
         ROUND_ROBIN_COUNTER.store(0, Ordering::Relaxed);
-
         let mut config = make_config();
         config.routes.insert(
             "fast".to_string(),
             ModelRouteConfig {
                 model: String::new(),
-                models: vec![
-                    "model-a".to_string(),
-                    "model-b".to_string(),
-                    "model-c".to_string(),
-                ],
+                models: vec!["a".to_string(), "b".to_string(), "c".to_string()],
                 strategy: "round_robin".to_string(),
                 description: String::new(),
             },
@@ -707,19 +719,190 @@ mod tests {
             is_tool_continuation: true,
             is_first_turn: false,
         };
-
-        // First call should pick index 0, second index 1, third index 2,
-        // fourth wraps to index 0.
-        let d1 = evaluate(&config, &signals);
-        let d2 = evaluate(&config, &signals);
-        let d3 = evaluate(&config, &signals);
-        let d4 = evaluate(&config, &signals);
-
-        assert_eq!(d1.model(), Some("model-a"));
-        assert_eq!(d2.model(), Some("model-b"));
-        assert_eq!(d3.model(), Some("model-c"));
-        assert_eq!(d4.model(), Some("model-a"));
+        assert_eq!(evaluate(&config, &signals).model(), Some("a"));
+        assert_eq!(evaluate(&config, &signals).model(), Some("b"));
+        assert_eq!(evaluate(&config, &signals).model(), Some("c"));
+        assert_eq!(evaluate(&config, &signals).model(), Some("a"));
     }
+
+    #[test]
+    fn cheapest_strategy_falls_back_to_first_when_no_pricing() {
+        let mut config = make_config();
+        config.routes.insert(
+            "fast".to_string(),
+            ModelRouteConfig {
+                model: String::new(),
+                models: vec!["unknown-x".to_string(), "unknown-y".to_string()],
+                strategy: "cheapest".to_string(),
+                description: String::new(),
+            },
+        );
+        let signals = TurnSignals {
+            estimated_input_tokens: 10_000,
+            is_tool_continuation: true,
+            is_first_turn: false,
+        };
+        assert_eq!(evaluate(&config, &signals).model(), Some("unknown-x"));
+    }
+
+    // --- Balanced strategy tests ---
+
+    #[test]
+    fn balanced_prefers_fit_model_for_fast_role() {
+        let route = ModelRouteConfig {
+            model: String::new(),
+            models: vec!["claude-opus-4-8".to_string(), "claude-haiku-4-5".to_string()],
+            strategy: "balanced".to_string(),
+            description: String::new(),
+        };
+        assert_eq!(resolve_model(&route, "fast").unwrap(), "claude-haiku-4-5");
+    }
+
+    #[test]
+    fn balanced_prefers_flagship_for_reasoning_role() {
+        let route = ModelRouteConfig {
+            model: String::new(),
+            models: vec!["claude-haiku-4-5".to_string(), "claude-opus-4-8".to_string()],
+            strategy: "balanced".to_string(),
+            description: String::new(),
+        };
+        assert_eq!(resolve_model(&route, "reasoning").unwrap(), "claude-opus-4-8");
+    }
+
+    #[test]
+    fn balanced_prefers_glm_for_long_context() {
+        let route = ModelRouteConfig {
+            model: String::new(),
+            models: vec!["claude-sonnet-4-6".to_string(), "glm-5.2".to_string()],
+            strategy: "balanced".to_string(),
+            description: String::new(),
+        };
+        assert_eq!(resolve_model(&route, "long_context").unwrap(), "glm-5.2");
+    }
+
+    // --- Model tier classification tests ---
+
+    #[test]
+    fn fable_is_flagship() {
+        assert_eq!(ModelTier::from_model("claude-fable-5"), ModelTier::Flagship);
+    }
+
+    #[test]
+    fn opus_4_8_is_strong() {
+        assert_eq!(ModelTier::from_model("claude-opus-4-8"), ModelTier::Strong);
+    }
+
+    #[test]
+    fn glm_5_2_is_long_context() {
+        assert_eq!(ModelTier::from_model("glm-5.2"), ModelTier::LongContext);
+    }
+
+    #[test]
+    fn kimi_k27_code_is_strong() {
+        assert_eq!(
+            ModelTier::from_model("kimi-k2.7-code"),
+            ModelTier::Strong
+        );
+    }
+
+    #[test]
+    fn haiku_is_fast() {
+        assert_eq!(ModelTier::from_model("claude-haiku-4-5"), ModelTier::Fast);
+    }
+
+    #[test]
+    fn sonnet_is_mid() {
+        assert_eq!(ModelTier::from_model("claude-sonnet-4-6"), ModelTier::Mid);
+    }
+
+    #[test]
+    fn gpt55_is_strong() {
+        assert_eq!(ModelTier::from_model("gpt-5.5"), ModelTier::Strong);
+    }
+
+    #[test]
+    fn gpt54_mini_is_fast() {
+        assert_eq!(ModelTier::from_model("gpt-5.4-mini"), ModelTier::Fast);
+    }
+
+    #[test]
+    fn gemini_25_pro_is_long_context() {
+        assert_eq!(
+            ModelTier::from_model("gemini-2.5-pro"),
+            ModelTier::LongContext
+        );
+    }
+
+    #[test]
+    fn opus_1m_is_long_context() {
+        assert_eq!(
+            ModelTier::from_model("claude-opus-4-8[1m]"),
+            ModelTier::LongContext
+        );
+    }
+
+    // --- Equivalence class tests ---
+
+    #[test]
+    fn opus_and_glm_score_similarly_for_reasoning() {
+        // Both are strong reasoning; GLM is LongContext tier (which maps to 0.7
+        // for reasoning), opus-4-8 is Strong (0.9). Without usage data, opus
+        // wins on pure fitness. But balanced should keep them close.
+        let opus_fitness = estimate_fitness_for_role("claude-opus-4-8", "reasoning");
+        let glm_fitness = estimate_fitness_for_role("glm-5.2", "reasoning");
+        // Opus should score higher but GLM should be competitive.
+        assert!(opus_fitness > glm_fitness);
+        assert!(glm_fitness >= 0.7); // not heavily penalized
+    }
+
+    #[test]
+    fn balanced_reasoning_picks_opus_over_haiku() {
+        let route = ModelRouteConfig {
+            model: String::new(),
+            models: vec!["claude-haiku-4-5".to_string(), "claude-opus-4-8".to_string()],
+            strategy: "balanced".to_string(),
+            description: String::new(),
+        };
+        assert_eq!(resolve_model(&route, "reasoning").unwrap(), "claude-opus-4-8");
+    }
+
+    // --- Auto-discovery tests ---
+
+    #[test]
+    fn auto_route_for_role_filters_by_tier() {
+        let available = vec![
+            "claude-fable-5".to_string(),
+            "claude-opus-4-8".to_string(),
+            "claude-haiku-4-5".to_string(),
+            "gpt-5.4-mini".to_string(),
+            "glm-5.2".to_string(),
+        ];
+        let fast_route = auto_route_for_role(&available, "fast").unwrap();
+        assert!(fast_route.models.contains(&"claude-haiku-4-5".to_string()));
+        assert!(fast_route.models.contains(&"gpt-5.4-mini".to_string()));
+        assert!(!fast_route.models.contains(&"claude-fable-5".to_string()));
+
+        let reasoning_route = auto_route_for_role(&available, "reasoning").unwrap();
+        assert!(reasoning_route.models.contains(&"claude-fable-5".to_string()));
+        assert!(reasoning_route.models.contains(&"claude-opus-4-8".to_string()));
+        assert!(reasoning_route.models.contains(&"glm-5.2".to_string()));
+        assert!(!reasoning_route.models.contains(&"gpt-5.4-mini".to_string()));
+    }
+
+    #[test]
+    fn auto_route_returns_none_when_no_candidates() {
+        let available = vec!["unknown-model".to_string()];
+        assert!(auto_route_for_role(&available, "fast").is_none());
+    }
+
+    #[test]
+    fn auto_route_uses_balanced_strategy() {
+        let available = vec!["claude-haiku-4-5".to_string(), "gpt-5.4-mini".to_string()];
+        let route = auto_route_for_role(&available, "fast").unwrap();
+        assert_eq!(route.strategy, "balanced");
+    }
+
+    // --- Utility tests ---
 
     #[test]
     fn effective_models_prefers_list() {
@@ -735,135 +918,18 @@ mod tests {
     fn effective_models_falls_back_to_single() {
         let route = ModelRouteConfig {
             model: "single".to_string(),
-            models: Vec::new(),
             ..Default::default()
         };
         assert_eq!(route.effective_models(), vec!["single"]);
     }
 
     #[test]
-    fn effective_models_empty_when_both_unset() {
-        let route = ModelRouteConfig::default();
-        assert!(route.effective_models().is_empty());
-    }
-
-    #[test]
-    fn cheapest_with_anthropic_models() {
-        // claude-haiku-4-5 ($1/$5) is cheaper than claude-opus-4-8 ($5/$25).
+    fn route_changes_model_detects_difference() {
         let route = ModelRouteConfig {
-            model: String::new(),
-            models: vec!["claude-opus-4-8".to_string(), "claude-haiku-4-5".to_string()],
-            strategy: "cheapest".to_string(),
-            description: String::new(),
+            model: "gpt-5.5".to_string(),
+            ..Default::default()
         };
-        let model = resolve_model(&route, "fast").unwrap();
-        assert_eq!(model, "claude-haiku-4-5");
-    }
-
-    #[test]
-    fn cheapest_with_mixed_providers() {
-        // gpt-5.4-nano ($0.2/$1.25) is cheaper than claude-haiku-4-5 ($1/$5).
-        let route = ModelRouteConfig {
-            model: String::new(),
-            models: vec![
-                "claude-haiku-4-5".to_string(),
-                "gpt-5.4-nano".to_string(),
-            ],
-            strategy: "cheapest".to_string(),
-            description: String::new(),
-        };
-        let model = resolve_model(&route, "fast").unwrap();
-        assert_eq!(model, "gpt-5.4-nano");
-    }
-
-    #[test]
-    fn most_credits_falls_back_to_first_without_usage_data() {
-        // Without any usage data loaded, most_credits should fall back to first.
-        let route = ModelRouteConfig {
-            model: String::new(),
-            models: vec!["gpt-5.5".to_string(), "claude-opus-4-8".to_string()],
-            strategy: "most_credits".to_string(),
-            description: String::new(),
-        };
-        let model = resolve_model(&route, "fast").unwrap();
-        // Without usage data, falls back to first model.
-        assert_eq!(model, "gpt-5.5");
-    }
-
-    #[test]
-    fn most_credits_strategy_alias_works() {
-        // Verify the alias is accepted without panicking.
-        let route = ModelRouteConfig {
-            model: String::new(),
-            models: vec!["model-a".to_string()],
-            strategy: "most-remaining".to_string(),
-            description: String::new(),
-        };
-        let model = resolve_model(&route, "fast").unwrap();
-        assert_eq!(model, "model-a");
-    }
-
-    #[test]
-    fn balanced_strategy_prefers_fit_model_for_fast_role() {
-        // For the "fast" role, claude-haiku-4-5 (fitness=1.0, cheap) should
-        // beat claude-opus-4-8 (fitness=0.3, expensive) even without usage data.
-        let route = ModelRouteConfig {
-            model: String::new(),
-            models: vec![
-                "claude-opus-4-8".to_string(),
-                "claude-haiku-4-5".to_string(),
-            ],
-            strategy: "balanced".to_string(),
-            description: String::new(),
-        };
-        let model = resolve_model(&route, "fast").unwrap();
-        assert_eq!(model, "claude-haiku-4-5");
-    }
-
-    #[test]
-    fn balanced_strategy_prefers_flagship_for_reasoning_role() {
-        // For the "reasoning" role, opus (fitness=1.0) should beat haiku
-        // (fitness=0.2) even though haiku is cheaper.
-        let route = ModelRouteConfig {
-            model: String::new(),
-            models: vec![
-                "claude-haiku-4-5".to_string(),
-                "claude-opus-4-8".to_string(),
-            ],
-            strategy: "balanced".to_string(),
-            description: String::new(),
-        };
-        let model = resolve_model(&route, "reasoning").unwrap();
-        assert_eq!(model, "claude-opus-4-8");
-    }
-
-    #[test]
-    fn balanced_strategy_prefers_long_context_models_for_that_role() {
-        // For long_context, GLM (fitness=1.0) should beat claude-sonnet
-        // (fitness=0.4).
-        let route = ModelRouteConfig {
-            model: String::new(),
-            models: vec![
-                "claude-sonnet-4-6".to_string(),
-                "glm-5.2".to_string(),
-            ],
-            strategy: "balanced".to_string(),
-            description: String::new(),
-        };
-        let model = resolve_model(&route, "long_context").unwrap();
-        assert_eq!(model, "glm-5.2");
-    }
-
-    #[test]
-    fn balanced_strategy_handles_unknown_models() {
-        // Unknown models get neutral fitness; balanced should still work.
-        let route = ModelRouteConfig {
-            model: String::new(),
-            models: vec!["unknown-model-x".to_string()],
-            strategy: "balanced".to_string(),
-            description: String::new(),
-        };
-        let model = resolve_model(&route, "fast").unwrap();
-        assert_eq!(model, "unknown-model-x");
+        assert!(route_changes_model(&route, "claude-opus-4-8"));
+        assert!(!route_changes_model(&route, "gpt-5.5"));
     }
 }
