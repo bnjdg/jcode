@@ -210,6 +210,70 @@ impl Agent {
             // `ModelChanged` and resync the UI/context-limit.
             let model_at_request_start = provider.model().to_string();
             let resume_session_id = self.provider_session_id.clone();
+
+            // Evaluate task-based model routing. Temporarily switch models
+            // for this completion call when routing rules match.
+            let routing_config = &crate::config::config().provider.model_routing;
+            let estimated_input_tokens: usize = {
+                let total_chars: usize = send_messages
+                    .iter()
+                    .map(|m| {
+                        m.content
+                            .iter()
+                            .map(|b| match b {
+                                ContentBlock::Text { text, .. } => text.len(),
+                                _ => 0,
+                            })
+                            .sum::<usize>()
+                    })
+                    .sum();
+                total_chars / 4
+            };
+            let prompt_has_tool_result = send_messages
+                .last()
+                .is_some_and(|m| {
+                    m.role == Role::User
+                        && m.content
+                            .iter()
+                            .any(|b| matches!(b, ContentBlock::ToolResult { .. }))
+                });
+            let routing_signals = crate::provider::TurnSignals {
+                estimated_input_tokens,
+                is_tool_continuation: prompt_has_tool_result,
+                is_first_turn: self.session.messages.is_empty(),
+            };
+            let routing_decision =
+                crate::provider::model_router::evaluate(routing_config, &routing_signals);
+            let original_model: Option<String> =
+                if let Some(route_model) = routing_decision.model() {
+                    let current = provider.model();
+                    if route_model != current {
+                        logging::info(&format!(
+                            "Model routing: switching to '{}' route ({} tokens, role={})",
+                            route_model,
+                            estimated_input_tokens,
+                            routing_decision.label()
+                        ));
+                        match crate::provider::set_model_with_auth_refresh(
+                            self.provider.as_ref(),
+                            route_model,
+                        ) {
+                            Ok(()) => Some(current),
+                            Err(e) => {
+                                logging::warn(&format!(
+                                    "Model routing: failed to switch to '{}': {} (using default)",
+                                    route_model, e
+                                ));
+                                None
+                            }
+                        }
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+
             self.last_status_detail = None;
             let _ = event_tx.send(kv_cache_request_event(
                 &cache_signature_messages,
@@ -1536,6 +1600,21 @@ impl Agent {
             {
                 for event in Self::build_soft_interrupt_events(injected, point, None) {
                     let _ = event_tx.send(event);
+                }
+            }
+
+            // Restore original model if routing temporarily switched it.
+            if let Some(ref original) = original_model {
+                let current = self.provider.model();
+                if &current != original {
+                    logging::info(&format!(
+                        "Model routing: restoring original model '{}'",
+                        original
+                    ));
+                    let _ = crate::provider::set_model_with_auth_refresh(
+                        self.provider.as_ref(),
+                        original,
+                    );
                 }
             }
         }

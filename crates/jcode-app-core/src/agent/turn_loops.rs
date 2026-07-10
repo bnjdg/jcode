@@ -99,6 +99,64 @@ impl Agent {
             };
             let prompt_has_recent_tool_result = Self::messages_end_with_tool_result(send_messages);
             self.last_status_detail = None;
+
+            // Evaluate task-based model routing. When enabled, this may
+            // temporarily switch the active model for this single completion
+            // call (e.g. fast model for tool continuations, long-context model
+            // for large inputs). The original model is restored after.
+            let routing_config = &crate::config::config().provider.model_routing;
+            let estimated_input_tokens: usize = {
+                let total_chars: usize = send_messages
+                    .iter()
+                    .map(|m| {
+                        m.content
+                            .iter()
+                            .map(|b| match b {
+                                ContentBlock::Text { text, .. } => text.len(),
+                                _ => 0,
+                            })
+                            .sum::<usize>()
+                    })
+                    .sum();
+                total_chars / 4
+            };
+            let routing_signals = crate::provider::TurnSignals {
+                estimated_input_tokens,
+                is_tool_continuation: prompt_has_recent_tool_result,
+                is_first_turn: self.session.messages.is_empty(),
+            };
+            let routing_decision =
+                crate::provider::model_router::evaluate(routing_config, &routing_signals);
+            let routing_model = routing_decision.model().map(|m| m.to_string());
+            let original_model: Option<String> = if let Some(ref route_model) = routing_model {
+                let current = self.provider.model();
+                if route_model != &current {
+                    logging::info(&format!(
+                        "Model routing: switching to '{}' route ({} tokens, role={})",
+                        route_model,
+                        estimated_input_tokens,
+                        routing_decision.label()
+                    ));
+                    match crate::provider::set_model_with_auth_refresh(
+                        self.provider.as_ref(),
+                        route_model,
+                    ) {
+                        Ok(()) => Some(current),
+                        Err(e) => {
+                            logging::warn(&format!(
+                                "Model routing: failed to switch to '{}': {} (using default)",
+                                route_model, e
+                            ));
+                            None
+                        }
+                    }
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+
             let mut stream = match self
                 .provider
                 .complete_split(
@@ -113,6 +171,13 @@ impl Agent {
                 Ok(stream) => stream,
                 Err(e) => {
                     if self.try_auto_compact_after_context_limit(&e.to_string()) {
+                        // Restore original model before retrying with compaction.
+                        if let Some(ref original) = original_model {
+                            let _ = crate::provider::set_model_with_auth_refresh(
+                                self.provider.as_ref(),
+                                original,
+                            );
+                        }
                         context_limit_retries += 1;
                         if context_limit_retries > Self::MAX_CONTEXT_LIMIT_RETRIES {
                             logging::warn(
@@ -1087,6 +1152,21 @@ impl Agent {
                     injected.len(),
                     total_chars
                 ));
+            }
+
+            // Restore original model if routing temporarily switched it.
+            if let Some(ref original) = original_model {
+                let current = self.provider.model();
+                if &current != original {
+                    logging::info(&format!(
+                        "Model routing: restoring original model '{}'",
+                        original
+                    ));
+                    let _ = crate::provider::set_model_with_auth_refresh(
+                        self.provider.as_ref(),
+                        original,
+                    );
+                }
             }
         }
 

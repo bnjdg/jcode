@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 pub mod keybindings;
 pub use keybindings::{
@@ -1255,6 +1256,12 @@ pub struct ProviderConfig {
     /// that think silently for minutes before emitting tokens. Default: 180.
     /// Overridable per-launch via `JCODE_STREAM_IDLE_TIMEOUT_SECS`.
     pub stream_idle_timeout_secs: u64,
+    /// Task-based model routing configuration (`[provider.model_routing]` or
+    /// top-level `[model_routing]`). When enabled, jcode automatically switches
+    /// to a different model based on the current turn's signals (input size,
+    /// tool-only continuation, etc.). Default: disabled.
+    #[serde(default)]
+    pub model_routing: ModelRoutingConfig,
 }
 
 impl Default for ProviderConfig {
@@ -1274,6 +1281,7 @@ impl Default for ProviderConfig {
             copilot_premium: None,
             model_picker_providers: None,
             stream_idle_timeout_secs: 180,
+            model_routing: ModelRoutingConfig::default(),
         }
     }
 }
@@ -1553,4 +1561,86 @@ pub struct LaunchHotkeysConfig {
     /// Set true once auto-import has populated `entries`, so we only bake the
     /// per-repo mapping a single time and never clobber later user edits.
     pub imported: bool,
+}
+
+// ---------------------------------------------------------------------------
+// Task-based model routing
+// ---------------------------------------------------------------------------
+
+/// A single named route in `[model_routing.routes]`.
+///
+/// Each route assigns a model spec (and optionally a provider pin) to a named
+/// task role. The router matches the current turn's signals against enabled
+/// routes and, on a match, temporarily switches the active model for that
+/// single completion call.
+///
+/// Example TOML:
+/// ```toml
+/// [model_routing]
+/// enabled = true
+///
+/// [model_routing.routes.fast]
+/// model = "gpt-5.5"
+/// description = "Good for code search, file triage, summaries, small edits"
+///
+/// [model_routing.routes.reasoning]
+/// model = "claude-opus-4-8"
+/// description = "Good for complex architecture analysis, large refactor planning"
+///
+/// [model_routing.routes.long_context]
+/// model = "gemini-2.5-pro"
+/// description = "Good for reading large logs, long documents, repo-scale context"
+/// ```
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(default)]
+pub struct ModelRouteConfig {
+    /// Model spec to switch to when this route is selected (e.g. `"gpt-5.5"`,
+    /// `"claude-opus-4-8"`, `"gemini-2.5-pro"`). Can include a provider prefix
+    /// like `"openai-api:gpt-5.5"` or `"zai:glm-5.2"`.
+    pub model: String,
+    /// Human-readable description of what this route is good for, shown in the
+    /// model picker and routing status UI. Mirrors the claude-code-router
+    /// description-based naming convention.
+    #[serde(default)]
+    pub description: String,
+}
+
+/// Top-level `[model_routing]` configuration.
+///
+/// When enabled, jcode evaluates routing rules before each completion call and
+/// may temporarily switch to a different model based on the current turn's
+/// signals (estimated input size, whether the turn is a tool-only continuation,
+/// etc.). Inspired by [claude-code-router](https://github.com/musistudio/claude-code-router).
+///
+/// The default behavior is **off** (no routing). Set `enabled = true` and
+/// define at least one route to activate.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct ModelRoutingConfig {
+    /// Master switch. When `false` (default), the router is inert and the
+    /// session's normal model is used for every turn.
+    pub enabled: bool,
+    /// Token threshold above which the `long_context` route is selected.
+    /// Default 200000 (200k). Set to 0 to effectively disable long-context
+    /// routing.
+    #[serde(default = "default_long_context_threshold")]
+    pub long_context_threshold: usize,
+    /// When `true`, tool-only continuation turns (the last message is a tool
+    /// result and the prompt is short) are routed to the `fast` model.
+    /// Default `true`.
+    #[serde(default = "default_route_tool_continuations")]
+    pub route_tool_continuations: bool,
+    /// Named routes. The keys are role labels: `"fast"`, `"reasoning"`,
+    /// `"long_context"`. Custom route names are allowed but only the three
+    /// built-in roles have automatic trigger conditions. Unknown routes are
+    /// valid but never auto-selected.
+    pub routes: BTreeMap<String, ModelRouteConfig>,
+}
+
+fn default_long_context_threshold() -> usize {
+    200_000
+}
+
+fn default_route_tool_continuations() -> bool {
+    true
 }

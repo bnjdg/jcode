@@ -15,6 +15,7 @@ mod fingerprint;
 pub mod gemini;
 mod image_clamp;
 pub mod jcode;
+pub mod model_router;
 pub mod models;
 mod multi_provider;
 pub mod openai;
@@ -77,6 +78,7 @@ pub use route_builders::{
 pub(crate) use routing::{
     anthropic_api_key_route_availability, anthropic_oauth_route_availability,
 };
+pub use model_router::{RoutingDecision, TurnSignals};
 
 /// Process-wide handle to the live agent provider.
 ///

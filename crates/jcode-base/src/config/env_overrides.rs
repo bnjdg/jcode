@@ -714,6 +714,13 @@ impl Config {
             }
         }
 
+        // Model routing enable/disable via env (overrides config).
+        if let Ok(v) = std::env::var("JCODE_MODEL_ROUTING_ENABLED") {
+            if let Some(enabled) = parse_env_bool(&v) {
+                self.provider.model_routing.enabled = enabled;
+            }
+        }
+
         // Copilot premium mode: env var overrides config
         // If set in config but not in env, propagate config -> env
         if let Ok(v) = std::env::var("JCODE_COPILOT_PREMIUM") {
