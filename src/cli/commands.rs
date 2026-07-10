@@ -2450,7 +2450,7 @@ pub async fn run_single_message_command(
         let text = run_single_message_command_capture_with_auto_poke(&mut agent, message).await?;
         let report = RunCommandReport {
             session_id: agent.session_id().to_string(),
-            provider: provider.name().to_string(),
+            provider: run_command_provider_label(provider.as_ref()),
             model: provider.model(),
             text,
             usage: agent.last_usage().clone(),
@@ -2463,6 +2463,15 @@ pub async fn run_single_message_command(
     }
 
     Ok(())
+}
+
+fn run_command_provider_label(provider: &dyn crate::provider::Provider) -> String {
+    let display_name = provider.display_name();
+    if display_name.trim().is_empty() {
+        provider.name().to_string()
+    } else {
+        display_name
+    }
 }
 
 fn run_command_auto_poke_enabled() -> bool {

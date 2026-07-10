@@ -103,6 +103,73 @@ fn spawn_single_response_http_server_on_host(host: &str, status: u16, body: &str
 }
 
 #[test]
+fn run_command_provider_label_uses_display_name_for_profile_backed_runtime() {
+    struct ProfileBackedProvider;
+
+    #[async_trait]
+    impl Provider for ProfileBackedProvider {
+        async fn complete(
+            &self,
+            _messages: &[Message],
+            _tools: &[ToolDefinition],
+            _system: &str,
+            _resume_session_id: Option<&str>,
+        ) -> Result<EventStream> {
+            unreachable!("provider label test does not call complete")
+        }
+
+        fn name(&self) -> &str {
+            "openrouter"
+        }
+
+        fn display_name(&self) -> String {
+            "Z.AI".to_string()
+        }
+
+        fn fork(&self) -> Arc<dyn Provider> {
+            Arc::new(Self)
+        }
+    }
+
+    assert_eq!(run_command_provider_label(&ProfileBackedProvider), "Z.AI");
+}
+
+#[test]
+fn run_command_provider_label_falls_back_to_internal_name_for_empty_display_name() {
+    struct EmptyDisplayProvider;
+
+    #[async_trait]
+    impl Provider for EmptyDisplayProvider {
+        async fn complete(
+            &self,
+            _messages: &[Message],
+            _tools: &[ToolDefinition],
+            _system: &str,
+            _resume_session_id: Option<&str>,
+        ) -> Result<EventStream> {
+            unreachable!("provider label test does not call complete")
+        }
+
+        fn name(&self) -> &str {
+            "test-provider"
+        }
+
+        fn display_name(&self) -> String {
+            String::new()
+        }
+
+        fn fork(&self) -> Arc<dyn Provider> {
+            Arc::new(Self)
+        }
+    }
+
+    assert_eq!(
+        run_command_provider_label(&EmptyDisplayProvider),
+        "test-provider"
+    );
+}
+
+#[test]
 fn test_parse_tailscale_dns_name_trims_trailing_dot() {
     let payload = br#"{"Self":{"DNSName":"yashmacbook.tailabc.ts.net."}}"#;
     let parsed = parse_tailscale_dns_name(payload);
