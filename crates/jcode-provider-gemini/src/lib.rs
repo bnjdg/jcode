@@ -422,10 +422,38 @@ fn gemini_compatible_schema(schema: &Value) -> Value {
                     out.insert(key.clone(), gemini_compatible_schema(value));
                 }
             }
+            filter_required_to_declared_properties(&mut out);
             Value::Object(out)
         }
         Value::Array(items) => Value::Array(items.iter().map(gemini_compatible_schema).collect()),
         _ => schema.clone(),
+    }
+}
+
+fn filter_required_to_declared_properties(map: &mut serde_json::Map<String, Value>) {
+    let Some(Value::Array(required)) = map.get("required") else {
+        return;
+    };
+
+    let Some(Value::Object(properties)) = map.get("properties") else {
+        map.remove("required");
+        return;
+    };
+
+    let filtered: Vec<Value> = required
+        .iter()
+        .filter(|value| {
+            value
+                .as_str()
+                .is_some_and(|name| properties.contains_key(name))
+        })
+        .cloned()
+        .collect();
+
+    if filtered.is_empty() {
+        map.remove("required");
+    } else {
+        map.insert("required".to_string(), Value::Array(filtered));
     }
 }
 

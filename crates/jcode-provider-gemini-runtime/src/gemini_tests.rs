@@ -547,6 +547,44 @@ fn build_tools_strips_additional_properties_for_gemini_schema_compatibility() {
 }
 
 #[test]
+fn build_tools_filters_required_fields_missing_from_properties_for_gemini() {
+    let defs = vec![ToolDefinition {
+        name: "swarm_spawn".to_string(),
+        description: "Spawn an agent".to_string(),
+        input_schema: json!({
+            "type": "object",
+            "properties": {
+                "prompt": { "type": "string" }
+            },
+            "required": ["label", "prompt"]
+        }),
+    }];
+
+    let built = build_tools(&defs).expect("gemini tools");
+    let parameters = &built[0].function_declarations[0].parameters;
+    assert_eq!(parameters["required"], json!(["prompt"]));
+}
+
+#[test]
+fn build_tools_removes_required_when_no_required_fields_are_declared_properties() {
+    let defs = vec![ToolDefinition {
+        name: "legacy".to_string(),
+        description: "Legacy malformed schema".to_string(),
+        input_schema: json!({
+            "type": "object",
+            "properties": {
+                "prompt": { "type": "string" }
+            },
+            "required": ["label"]
+        }),
+    }];
+
+    let built = build_tools(&defs).expect("gemini tools");
+    let parameters = &built[0].function_declarations[0].parameters;
+    assert!(parameters.get("required").is_none());
+}
+
+#[test]
 fn parses_prompt_feedback_block_reason() {
     let response: VertexGenerateContentResponse = serde_json::from_value(json!({
         "promptFeedback": {

@@ -253,14 +253,12 @@ impl Agent {
                     .sum();
                 total_chars / 4
             };
-            let prompt_has_tool_result = send_messages
-                .last()
-                .is_some_and(|m| {
-                    m.role == Role::User
-                        && m.content
-                            .iter()
-                            .any(|b| matches!(b, ContentBlock::ToolResult { .. }))
-                });
+            let prompt_has_tool_result = send_messages.last().is_some_and(|m| {
+                m.role == Role::User
+                    && m.content
+                        .iter()
+                        .any(|b| matches!(b, ContentBlock::ToolResult { .. }))
+            });
             let routing_signals = crate::provider::TurnSignals {
                 estimated_input_tokens,
                 is_tool_continuation: prompt_has_tool_result,
@@ -268,35 +266,53 @@ impl Agent {
             };
             let routing_decision =
                 crate::provider::model_router::evaluate(routing_config, &routing_signals);
-            let original_model: Option<String> =
-                if let Some(route_model) = routing_decision.model() {
-                    let current = provider.model();
-                    if route_model != current {
-                        logging::info(&format!(
-                            "Model routing: switching to '{}' route ({} tokens, role={})",
-                            route_model,
-                            estimated_input_tokens,
-                            routing_decision.label()
-                        ));
-                        match crate::provider::set_model_with_auth_refresh(
-                            self.provider.as_ref(),
-                            route_model,
-                        ) {
-                            Ok(()) => Some(current),
-                            Err(e) => {
-                                logging::warn(&format!(
-                                    "Model routing: failed to switch to '{}': {} (using default)",
-                                    route_model, e
-                                ));
-                                None
-                            }
+            let routing_model = routing_decision.model().map(str::to_string);
+            let current_model_before_routing = provider.model();
+            let original_model: Option<String> = if let Some(route_model) = routing_model.as_deref()
+            {
+                let current = current_model_before_routing.clone();
+                if route_model != current {
+                    logging::info(&format!(
+                        "Model routing: switching to '{}' route ({} tokens, role={})",
+                        route_model,
+                        estimated_input_tokens,
+                        routing_decision.label()
+                    ));
+                    match crate::provider::set_model_with_auth_refresh(
+                        self.provider.as_ref(),
+                        route_model,
+                    ) {
+                        Ok(()) => Some(current),
+                        Err(e) => {
+                            logging::warn(&format!(
+                                "Model routing: failed to switch to '{}': {} (using default)",
+                                route_model, e
+                            ));
+                            None
                         }
-                    } else {
-                        None
                     }
                 } else {
                     None
-                };
+                }
+            } else {
+                None
+            };
+            let handoff_messages: Vec<Message>;
+            let completion_messages: &[Message] = if prompt_has_tool_result
+                && original_model.is_some()
+            {
+                logging::info(&format!(
+                    "Model routing: normalizing tool transcript for provider-neutral handoff to '{}'",
+                    routing_model.as_deref().unwrap_or("unknown")
+                ));
+                handoff_messages =
+                    crate::provider::model_router::normalize_tool_transcript_for_provider_handoff(
+                        send_messages,
+                    );
+                &handoff_messages
+            } else {
+                send_messages
+            };
 
             self.last_status_detail = None;
             let _ = event_tx.send(kv_cache_request_event(
@@ -308,7 +324,7 @@ impl Agent {
             let mut keepalive = stream_keepalive_ticker();
             let mut stream = {
                 let mut complete_future = std::pin::pin!(provider.complete_split(
-                    send_messages,
+                    completion_messages,
                     &tools,
                     &split_prompt.static_part,
                     &split_prompt.dynamic_part,

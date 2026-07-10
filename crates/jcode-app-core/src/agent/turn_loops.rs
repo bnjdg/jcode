@@ -151,8 +151,9 @@ impl Agent {
             let routing_decision =
                 crate::provider::model_router::evaluate(routing_config, &routing_signals);
             let routing_model = routing_decision.model().map(|m| m.to_string());
+            let current_model_before_routing = self.provider.model();
             let original_model: Option<String> = if let Some(ref route_model) = routing_model {
-                let current = self.provider.model();
+                let current = current_model_before_routing.clone();
                 if route_model != &current {
                     logging::info(&format!(
                         "Model routing: switching to '{}' route ({} tokens, role={})",
@@ -179,11 +180,27 @@ impl Agent {
             } else {
                 None
             };
+            let handoff_messages: Vec<Message>;
+            let completion_messages: &[Message] = if prompt_has_recent_tool_result
+                && original_model.is_some()
+            {
+                logging::info(&format!(
+                    "Model routing: normalizing tool transcript for provider-neutral handoff to '{}'",
+                    routing_model.as_deref().unwrap_or("unknown")
+                ));
+                handoff_messages =
+                    crate::provider::model_router::normalize_tool_transcript_for_provider_handoff(
+                        send_messages,
+                    );
+                &handoff_messages
+            } else {
+                send_messages
+            };
 
             let mut stream = match self
                 .provider
                 .complete_split(
-                    send_messages,
+                    completion_messages,
                     &tools,
                     &split_prompt.static_part,
                     &split_prompt.dynamic_part,

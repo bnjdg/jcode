@@ -12,6 +12,7 @@
 //! builds a default balanced profile.
 
 use crate::config::{ModelRouteConfig, ModelRoutingConfig};
+use jcode_message_types::{ContentBlock, Message};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Per-role round-robin counters for `strategy = "round_robin"`.
@@ -40,11 +41,7 @@ enum ModelTier {
 
 impl ModelTier {
     fn from_model(model_spec: &str) -> Self {
-        let bare = model_spec
-            .rsplit(':')
-            .next()
-            .unwrap_or(model_spec)
-            .trim();
+        let bare = model_spec.rsplit(':').next().unwrap_or(model_spec).trim();
         let is_1m = bare.ends_with("[1m]");
         let base = bare.strip_suffix("[1m]").unwrap_or(bare);
         let l = base.to_ascii_lowercase();
@@ -61,9 +58,7 @@ impl ModelTier {
             if l.contains("fable") || l.contains("gpt-5.5-pro") || l.contains("gpt-5-pro") {
                 return ModelTier::LongContext;
             }
-            if l.contains("opus") || l == "gpt-5.5" || l.contains("glm-5")
-                || l.contains("sonnet")
-            {
+            if l.contains("opus") || l == "gpt-5.5" || l.contains("glm-5") || l.contains("sonnet") {
                 return ModelTier::LongContext;
             }
         }
@@ -74,9 +69,14 @@ impl ModelTier {
         }
 
         // Strong reasoning (opus-class or equivalent).
-        if l.contains("opus-4") || l.contains("opus-5") || l == "glm-5.2"
-            || l.contains("kimi-k2.7") || l.contains("kimi-k3")
-            || l == "gpt-5.5" || l.contains("deepseek-v4") || l.contains("deepseek-r2")
+        if l.contains("opus-4")
+            || l.contains("opus-5")
+            || l == "glm-5.2"
+            || l.contains("kimi-k2.7")
+            || l.contains("kimi-k3")
+            || l == "gpt-5.5"
+            || l.contains("deepseek-v4")
+            || l.contains("deepseek-r2")
         {
             return ModelTier::Strong;
         }
@@ -87,27 +87,18 @@ impl ModelTier {
         }
 
         // Fast/cheap.
-        if l.contains("haiku") || l.contains("mini") || l.contains("nano")
-            || l.contains("gpt-5.1") || l.contains("gpt-5.2") || l.contains("gpt-5.3-chat")
+        if l.contains("haiku")
+            || l.contains("mini")
+            || l.contains("nano")
+            || l.contains("gpt-5.1")
+            || l.contains("gpt-5.2")
+            || l.contains("gpt-5.3-chat")
         {
             return ModelTier::Fast;
         }
 
         ModelTier::Unknown
     }
-}
-
-/// Whether a model is known to have broad guardrails / safety filters that
-/// may interfere with coding tasks. Users may prefer models with fewer
-/// guardrails for unrestricted code generation.
-fn has_broad_guardrails(model_spec: &str) -> bool {
-    let bare = model_spec.rsplit(':').next().unwrap_or(model_spec).trim();
-    let base = bare.strip_suffix("[1m]").unwrap_or(bare);
-    let l = base.to_ascii_lowercase();
-    // Claude Opus has notably broad guardrails compared to Fable or GLM.
-    // Fable is the de-facto best for reasoning but historically had lighter
-    // safety filtering. GLM and Kimi also have lighter filtering.
-    l.contains("opus")
 }
 
 // =========================================================================
@@ -217,13 +208,19 @@ fn estimate_remaining_capacity(model_spec: &str) -> Option<f32> {
     let base = bare.strip_suffix("[1m]").unwrap_or(bare);
     let lower = base.to_ascii_lowercase();
 
-    if lower.contains("claude") || lower.contains("haiku") || lower.contains("opus")
-        || lower.contains("sonnet") || lower.contains("fable")
+    if lower.contains("claude")
+        || lower.contains("haiku")
+        || lower.contains("opus")
+        || lower.contains("sonnet")
+        || lower.contains("fable")
     {
         return anthropic_remaining_capacity();
     }
-    if lower.starts_with("gpt") || lower.contains("codex") || lower.contains("o1")
-        || lower.contains("o3") || lower.contains("o4")
+    if lower.starts_with("gpt")
+        || lower.contains("codex")
+        || lower.contains("o1")
+        || lower.contains("o3")
+        || lower.contains("o4")
     {
         return openai_remaining_capacity();
     }
@@ -244,8 +241,16 @@ fn openai_remaining_capacity() -> Option<f32> {
     if usage.fetched_at.is_none() {
         return None;
     }
-    let five_hour = usage.five_hour.as_ref().map(|w| w.usage_ratio).unwrap_or(0.0);
-    let seven_day = usage.seven_day.as_ref().map(|w| w.usage_ratio).unwrap_or(0.0);
+    let five_hour = usage
+        .five_hour
+        .as_ref()
+        .map(|w| w.usage_ratio)
+        .unwrap_or(0.0);
+    let seven_day = usage
+        .seven_day
+        .as_ref()
+        .map(|w| w.usage_ratio)
+        .unwrap_or(0.0);
     Some(1.0 - five_hour.max(seven_day))
 }
 
@@ -313,7 +318,7 @@ fn estimate_fitness_for_role(model_spec: &str, role: &str) -> f32 {
         // "reasoning" or default
         _ => match tier {
             ModelTier::Flagship => 1.0,
-            ModelTier::Strong => 0.9, // opus-4.8, glm-5.2, kimi-k2.7
+            ModelTier::Strong => 0.9,      // opus-4.8, glm-5.2, kimi-k2.7
             ModelTier::LongContext => 0.7, // GLM is strong reasoning + long ctx
             ModelTier::Mid => 0.5,
             ModelTier::Fast => 0.15,
@@ -340,7 +345,10 @@ fn blended_score(model_spec: &str, role: &str) -> f32 {
 }
 
 fn resolve_balanced(models: &[&str], role: &str) -> Option<String> {
-    let scored: Vec<(f32, &str)> = models.iter().map(|m| (blended_score(m, role), *m)).collect();
+    let scored: Vec<(f32, &str)> = models
+        .iter()
+        .map(|m| (blended_score(m, role), *m))
+        .collect();
     if scored.is_empty() {
         return None;
     }
@@ -373,10 +381,7 @@ pub fn discover_available_models() -> Vec<String> {
 
 /// Build auto-discovered route configs for a given role from available models.
 /// Filters discovered models by role-appropriate tiers.
-fn auto_route_for_role(
-    available: &[String],
-    role: &str,
-) -> Option<ModelRouteConfig> {
+fn auto_route_for_role(available: &[String], role: &str) -> Option<ModelRouteConfig> {
     let candidates: Vec<String> = available
         .iter()
         .filter(|model| {
@@ -391,7 +396,10 @@ fn auto_route_for_role(
                                 || model.contains("gemini")))
                 }
                 "reasoning" => {
-                    matches!(tier, ModelTier::Flagship | ModelTier::Strong | ModelTier::LongContext)
+                    matches!(
+                        tier,
+                        ModelTier::Flagship | ModelTier::Strong | ModelTier::LongContext
+                    )
                 }
                 _ => false,
             }
@@ -404,9 +412,15 @@ fn auto_route_for_role(
     }
 
     let description = match role {
-        "fast" => "Good for code search, file triage, summaries, small edits, and low-cost parallel subagents",
-        "long_context" => "Good for reading large logs, long documents, repository-scale context gathering",
-        "reasoning" => "Good for complex architecture analysis, large refactor planning, cross-file reasoning, and high-risk code review",
+        "fast" => {
+            "Good for code search, file triage, summaries, small edits, and low-cost parallel subagents"
+        }
+        "long_context" => {
+            "Good for reading large logs, long documents, repository-scale context gathering"
+        }
+        "reasoning" => {
+            "Good for complex architecture analysis, large refactor planning, cross-file reasoning, and high-risk code review"
+        }
         _ => "",
     };
 
@@ -448,7 +462,8 @@ pub fn auto_discover_routes() -> std::collections::BTreeMap<String, ModelRouteCo
 /// Priority order:
 /// 1. **long_context** - if estimated tokens exceed the threshold.
 /// 2. **fast** - if the turn is a tool-only continuation.
-/// 3. **NoRouting** - fall through to default model.
+/// 3. **reasoning** - normal clean turns, if configured.
+/// 4. **NoRouting** - fall through to default model.
 ///
 /// When `enabled = true` but no routes are configured, auto-discovers routes
 /// from available logged-in models.
@@ -484,10 +499,7 @@ pub fn evaluate(config: &ModelRoutingConfig, signals: &TurnSignals) -> RoutingDe
     }
 
     // 2. Fast-model check for tool-only continuations.
-    if config.route_tool_continuations
-        && signals.is_tool_continuation
-        && !signals.is_first_turn
-    {
+    if config.route_tool_continuations && signals.is_tool_continuation && !signals.is_first_turn {
         if let Some(route) = routes.get("fast") {
             if let Some(model) = resolve_model(route, "fast") {
                 return RoutingDecision::Route {
@@ -499,7 +511,90 @@ pub fn evaluate(config: &ModelRoutingConfig, signals: &TurnSignals) -> RoutingDe
         }
     }
 
+    // 3. Reasoning fallback for ordinary clean turns. Do not route generic
+    // reasoning on top of a tool-result continuation, because that can still
+    // switch providers and invalidate provider-specific function-call history.
+    if !signals.is_tool_continuation
+        && let Some(route) = routes.get("reasoning")
+        && let Some(model) = resolve_model(route, "reasoning")
+    {
+        return RoutingDecision::Route {
+            role: "reasoning".to_string(),
+            model,
+            description: route.description.clone(),
+        };
+    }
+
     RoutingDecision::NoRouting
+}
+
+/// Convert provider-native tool protocol blocks into plain text for a
+/// cross-provider handoff.
+///
+/// Providers disagree about how function calls/results must be replayed. Gemini,
+/// for example, requires function responses to line up with function calls in the
+/// same provider-native conversation, while OpenAI and Anthropic preserve their
+/// own reasoning/tool state. When routing switches providers immediately after a
+/// tool call, the harness should carry the information forward without replaying
+/// another provider's protocol objects. This function is deliberately lossy only
+/// for the outbound request. The saved session history keeps the original rich
+/// blocks.
+pub fn normalize_tool_transcript_for_provider_handoff(messages: &[Message]) -> Vec<Message> {
+    messages
+        .iter()
+        .filter_map(|message| {
+            let content: Vec<ContentBlock> = message
+                .content
+                .iter()
+                .filter_map(provider_neutral_block)
+                .collect();
+            if content.is_empty() {
+                None
+            } else {
+                Some(Message {
+                    role: message.role.clone(),
+                    content,
+                    timestamp: message.timestamp.clone(),
+                    tool_duration_ms: message.tool_duration_ms,
+                })
+            }
+        })
+        .collect()
+}
+
+fn provider_neutral_block(block: &ContentBlock) -> Option<ContentBlock> {
+    match block {
+        ContentBlock::Text { .. } | ContentBlock::Image { .. } => Some(block.clone()),
+        ContentBlock::ToolUse {
+            id, name, input, ..
+        } => {
+            let input = serde_json::to_string_pretty(input).unwrap_or_else(|_| input.to_string());
+            Some(ContentBlock::Text {
+                text: format!("[Harness tool call]\nid: {id}\nname: {name}\ninput:\n{input}"),
+                cache_control: None,
+            })
+        }
+        ContentBlock::ToolResult {
+            tool_use_id,
+            content,
+            is_error,
+        } => Some(ContentBlock::Text {
+            text: format!(
+                "[Harness tool result]\ntool_use_id: {tool_use_id}\nstatus: {}\ncontent:\n{content}",
+                if is_error.unwrap_or(false) {
+                    "error"
+                } else {
+                    "success"
+                }
+            ),
+            cache_control: None,
+        }),
+        ContentBlock::Reasoning { .. }
+        | ContentBlock::ReasoningTrace { .. }
+        | ContentBlock::AnthropicThinking { .. }
+        | ContentBlock::OpenAIReasoning { .. }
+        | ContentBlock::OpenAICompaction { .. } => None,
+    }
 }
 
 /// Check whether a route's model differs from the current session model.
@@ -514,6 +609,8 @@ pub fn route_changes_model(route: &ModelRouteConfig, current: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use jcode_message_types::Role;
+    use serde_json::json;
     use std::collections::BTreeMap;
 
     fn make_config() -> ModelRoutingConfig {
@@ -596,7 +693,9 @@ mod tests {
             is_tool_continuation: false,
             is_first_turn: false,
         };
-        assert_eq!(evaluate(&config, &signals), RoutingDecision::NoRouting);
+        let decision = evaluate(&config, &signals);
+        assert_eq!(decision.label(), "reasoning");
+        assert_eq!(decision.model(), Some("claude-opus-4-8"));
     }
 
     #[test]
@@ -637,14 +736,16 @@ mod tests {
     }
 
     #[test]
-    fn normal_turn_returns_no_routing() {
+    fn normal_turn_routes_to_reasoning() {
         let config = make_config();
         let signals = TurnSignals {
             estimated_input_tokens: 50_000,
             is_tool_continuation: false,
             is_first_turn: false,
         };
-        assert_eq!(evaluate(&config, &signals), RoutingDecision::NoRouting);
+        let decision = evaluate(&config, &signals);
+        assert_eq!(decision.label(), "reasoning");
+        assert_eq!(decision.model(), Some("claude-opus-4-8"));
     }
 
     #[test]
@@ -656,7 +757,53 @@ mod tests {
             is_tool_continuation: false,
             is_first_turn: false,
         };
-        assert_eq!(evaluate(&config, &signals), RoutingDecision::NoRouting);
+        let decision = evaluate(&config, &signals);
+        assert_eq!(decision.label(), "reasoning");
+        assert_eq!(decision.model(), Some("claude-opus-4-8"));
+    }
+
+    #[test]
+    fn tool_continuation_allows_cross_provider_fast_candidates() {
+        let mut config = make_config();
+        config.routes.insert(
+            "fast".to_string(),
+            ModelRouteConfig {
+                model: String::new(),
+                models: vec!["gemini-3-flash".to_string(), "gpt-5.4-mini".to_string()],
+                strategy: "first".to_string(),
+                description: String::new(),
+            },
+        );
+        let signals = TurnSignals {
+            estimated_input_tokens: 10_000,
+            is_tool_continuation: true,
+            is_first_turn: false,
+        };
+        let decision = evaluate(&config, &signals);
+        assert_eq!(decision.label(), "fast");
+        assert_eq!(decision.model(), Some("gemini-3-flash"));
+    }
+
+    #[test]
+    fn tool_continuation_can_route_to_only_cross_provider_candidate() {
+        let mut config = make_config();
+        config.routes.insert(
+            "fast".to_string(),
+            ModelRouteConfig {
+                model: String::new(),
+                models: vec!["gemini-3-flash".to_string(), "claude-haiku-4-5".to_string()],
+                strategy: "first".to_string(),
+                description: String::new(),
+            },
+        );
+        let signals = TurnSignals {
+            estimated_input_tokens: 10_000,
+            is_tool_continuation: true,
+            is_first_turn: false,
+        };
+        let decision = evaluate(&config, &signals);
+        assert_eq!(decision.label(), "fast");
+        assert_eq!(decision.model(), Some("gemini-3-flash"));
     }
 
     // --- Multi-model strategy tests ---
@@ -709,7 +856,11 @@ mod tests {
             "fast".to_string(),
             ModelRouteConfig {
                 model: String::new(),
-                models: vec!["a".to_string(), "b".to_string(), "c".to_string()],
+                models: vec![
+                    "gpt-5.5".to_string(),
+                    "gpt-5.4".to_string(),
+                    "gpt-5.4-mini".to_string(),
+                ],
                 strategy: "round_robin".to_string(),
                 description: String::new(),
             },
@@ -719,10 +870,10 @@ mod tests {
             is_tool_continuation: true,
             is_first_turn: false,
         };
-        assert_eq!(evaluate(&config, &signals).model(), Some("a"));
-        assert_eq!(evaluate(&config, &signals).model(), Some("b"));
-        assert_eq!(evaluate(&config, &signals).model(), Some("c"));
-        assert_eq!(evaluate(&config, &signals).model(), Some("a"));
+        assert_eq!(evaluate(&config, &signals).model(), Some("gpt-5.5"));
+        assert_eq!(evaluate(&config, &signals).model(), Some("gpt-5.4"));
+        assert_eq!(evaluate(&config, &signals).model(), Some("gpt-5.4-mini"));
+        assert_eq!(evaluate(&config, &signals).model(), Some("gpt-5.5"));
     }
 
     #[test]
@@ -751,7 +902,10 @@ mod tests {
     fn balanced_prefers_fit_model_for_fast_role() {
         let route = ModelRouteConfig {
             model: String::new(),
-            models: vec!["claude-opus-4-8".to_string(), "claude-haiku-4-5".to_string()],
+            models: vec![
+                "claude-opus-4-8".to_string(),
+                "claude-haiku-4-5".to_string(),
+            ],
             strategy: "balanced".to_string(),
             description: String::new(),
         };
@@ -762,11 +916,17 @@ mod tests {
     fn balanced_prefers_flagship_for_reasoning_role() {
         let route = ModelRouteConfig {
             model: String::new(),
-            models: vec!["claude-haiku-4-5".to_string(), "claude-opus-4-8".to_string()],
+            models: vec![
+                "claude-haiku-4-5".to_string(),
+                "claude-opus-4-8".to_string(),
+            ],
             strategy: "balanced".to_string(),
             description: String::new(),
         };
-        assert_eq!(resolve_model(&route, "reasoning").unwrap(), "claude-opus-4-8");
+        assert_eq!(
+            resolve_model(&route, "reasoning").unwrap(),
+            "claude-opus-4-8"
+        );
     }
 
     #[test]
@@ -799,10 +959,7 @@ mod tests {
 
     #[test]
     fn kimi_k27_code_is_strong() {
-        assert_eq!(
-            ModelTier::from_model("kimi-k2.7-code"),
-            ModelTier::Strong
-        );
+        assert_eq!(ModelTier::from_model("kimi-k2.7-code"), ModelTier::Strong);
     }
 
     #[test]
@@ -859,11 +1016,17 @@ mod tests {
     fn balanced_reasoning_picks_opus_over_haiku() {
         let route = ModelRouteConfig {
             model: String::new(),
-            models: vec!["claude-haiku-4-5".to_string(), "claude-opus-4-8".to_string()],
+            models: vec![
+                "claude-haiku-4-5".to_string(),
+                "claude-opus-4-8".to_string(),
+            ],
             strategy: "balanced".to_string(),
             description: String::new(),
         };
-        assert_eq!(resolve_model(&route, "reasoning").unwrap(), "claude-opus-4-8");
+        assert_eq!(
+            resolve_model(&route, "reasoning").unwrap(),
+            "claude-opus-4-8"
+        );
     }
 
     // --- Auto-discovery tests ---
@@ -883,8 +1046,16 @@ mod tests {
         assert!(!fast_route.models.contains(&"claude-fable-5".to_string()));
 
         let reasoning_route = auto_route_for_role(&available, "reasoning").unwrap();
-        assert!(reasoning_route.models.contains(&"claude-fable-5".to_string()));
-        assert!(reasoning_route.models.contains(&"claude-opus-4-8".to_string()));
+        assert!(
+            reasoning_route
+                .models
+                .contains(&"claude-fable-5".to_string())
+        );
+        assert!(
+            reasoning_route
+                .models
+                .contains(&"claude-opus-4-8".to_string())
+        );
         assert!(reasoning_route.models.contains(&"glm-5.2".to_string()));
         assert!(!reasoning_route.models.contains(&"gpt-5.4-mini".to_string()));
     }
@@ -931,5 +1102,58 @@ mod tests {
         };
         assert!(route_changes_model(&route, "claude-opus-4-8"));
         assert!(!route_changes_model(&route, "gpt-5.5"));
+    }
+
+    #[test]
+    fn provider_handoff_normalizes_tool_protocol_blocks_to_text() {
+        let messages = vec![
+            Message {
+                role: Role::Assistant,
+                content: vec![ContentBlock::ToolUse {
+                    id: "call_1".to_string(),
+                    name: "read".to_string(),
+                    input: json!({"file_path":"README.md"}),
+                    thought_signature: Some("gemini-signature".to_string()),
+                }],
+                timestamp: None,
+                tool_duration_ms: None,
+            },
+            Message {
+                role: Role::User,
+                content: vec![ContentBlock::ToolResult {
+                    tool_use_id: "call_1".to_string(),
+                    content: "ok".to_string(),
+                    is_error: None,
+                }],
+                timestamp: None,
+                tool_duration_ms: Some(12),
+            },
+        ];
+
+        let normalized = normalize_tool_transcript_for_provider_handoff(&messages);
+        assert_eq!(normalized.len(), 2);
+        assert!(matches!(
+            normalized[0].content[0],
+            ContentBlock::Text { .. }
+        ));
+        assert!(matches!(
+            normalized[1].content[0],
+            ContentBlock::Text { .. }
+        ));
+
+        let rendered = normalized
+            .iter()
+            .flat_map(|message| &message.content)
+            .filter_map(|block| match block {
+                ContentBlock::Text { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(rendered.contains("[Harness tool call]"));
+        assert!(rendered.contains("name: read"));
+        assert!(rendered.contains("[Harness tool result]"));
+        assert!(rendered.contains("status: success"));
+        assert!(rendered.contains("ok"));
     }
 }
