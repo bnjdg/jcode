@@ -366,8 +366,10 @@ pub struct MultiProvider {
     /// The TUI should drain and display these on session start.
     startup_notices: RwLock<Vec<String>>,
     /// Optional explicit provider lock set by CLI `--provider`.
-    /// When present, cross-provider fallback is disabled.
-    forced_provider: Option<ActiveProvider>,
+    /// When present, cross-provider fallback is disabled. The lock follows
+    /// explicit user-initiated model switches so switching models never blocks;
+    /// only automatic cross-provider failover is constrained.
+    forced_provider: RwLock<Option<ActiveProvider>>,
     /// Short-TTL memo for the full route-catalog build.
     ///
     /// Building the catalog is expensive (per-route pricing lookups, endpoint
@@ -599,7 +601,8 @@ impl MultiProvider {
         let messages: &[Message] = clamped_messages.as_deref().unwrap_or(messages);
 
         let detected_active = self.active_provider();
-        let active = if let Some(forced) = self.forced_provider {
+        let forced = self.forced_provider();
+        let active = if let Some(forced) = forced {
             if detected_active != forced {
                 crate::logging::warn(&format!(
                     "Provider lock corrected active provider from {} to {} before request",
@@ -612,7 +615,7 @@ impl MultiProvider {
         } else {
             detected_active
         };
-        let sequence = Self::fallback_sequence_for(active, self.forced_provider);
+        let sequence = Self::fallback_sequence_for(active, self.forced_provider());
         let mut notes: Vec<String> = Vec::new();
         let mut failover_reason: Option<String> = None;
         let (estimated_input_chars, estimated_input_tokens) =
@@ -914,41 +917,64 @@ impl MultiProvider {
         Ok(())
     }
 
+    /// Returns the forced provider (if any), acquiring the lock briefly.
+    fn forced_provider(&self) -> Option<ActiveProvider> {
+        *self
+            .forced_provider
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Updates the forced provider lock. Called when the user explicitly
+    /// switches to a model on a different provider: the lock follows the
+    /// user's choice so failover stays isolated on the new provider without
+    /// blocking the switch.
+    fn set_forced_provider(&self, provider: ActiveProvider) {
+        *self
+            .forced_provider
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(provider);
+        crate::logging::info(&format!(
+            "Provider lock followed explicit model switch to {}",
+            Self::provider_label(provider)
+        ));
+    }
+
+    /// Ensures the provider lock allows switching to `target`. Instead of
+    /// blocking the switch, updates the lock to follow the user's explicit
+    /// choice. This keeps failover isolation on the new provider while never
+    /// preventing model changes.
     fn ensure_provider_lock_allows_model_target(
         &self,
         target: ActiveProvider,
-        requested_model: &str,
+        _requested_model: &str,
     ) -> Result<()> {
-        let Some(forced) = self.forced_provider else {
+        let Some(forced) = self.forced_provider() else {
             return Ok(());
         };
         if forced == target {
             return Ok(());
         }
-        anyhow::bail!(
-            "Model '{}' targets {} but --provider is locked to {}. Remove the provider-specific model prefix or use `--provider {}`.",
-            requested_model,
-            Self::provider_label(target),
-            Self::provider_label(forced),
-            Self::provider_key(target),
-        );
+        // The user explicitly requested a different provider via a prefixed
+        // model name. Follow the switch instead of blocking it.
+        self.set_forced_provider(target);
+        Ok(())
     }
 
     fn ensure_provider_lock_allows_openai_compatible_profile(
         &self,
-        requested_model: &str,
+        _requested_model: &str,
     ) -> Result<()> {
-        let Some(forced) = self.forced_provider else {
+        let Some(forced) = self.forced_provider() else {
             return Ok(());
         };
         if forced == ActiveProvider::OpenRouter {
             return Ok(());
         }
-        anyhow::bail!(
-            "Model '{}' targets an OpenAI-compatible provider but --provider is locked to {}. Remove the provider-specific model prefix or use `--provider openai-compatible`.",
-            requested_model,
-            Self::provider_label(forced),
-        );
+        // The user explicitly requested an OpenAI-compatible profile.
+        // Follow the switch instead of blocking it.
+        self.set_forced_provider(ActiveProvider::OpenRouter);
+        Ok(())
     }
 
     fn set_model_on_provider(&self, provider: ActiveProvider, model: &str) -> Result<()> {
@@ -1075,7 +1101,7 @@ impl MultiProvider {
                 // legitimately: its model IDs are provider-local and must not
                 // be re-routed through OpenRouter (or fail outright because no
                 // OPENROUTER_API_KEY is configured).
-                let locked_to_slot = self.forced_provider == Some(ActiveProvider::OpenRouter);
+                let locked_to_slot = self.forced_provider() == Some(ActiveProvider::OpenRouter);
                 let needs_rebind = match self.openrouter_provider().as_deref() {
                     None => true,
                     Some(provider) => {
@@ -1683,7 +1709,7 @@ impl Provider for MultiProvider {
 
     fn credential_mode(&self) -> CredentialMode {
         let active = self
-            .forced_provider
+            .forced_provider()
             .unwrap_or_else(|| self.active_provider());
         match active {
             ActiveProvider::Claude => self
@@ -1700,7 +1726,7 @@ impl Provider for MultiProvider {
 
     fn set_credential_mode(&self, mode: CredentialMode) -> Result<()> {
         let active = self
-            .forced_provider
+            .forced_provider()
             .unwrap_or_else(|| self.active_provider());
         match active {
             ActiveProvider::Claude => self
@@ -1862,7 +1888,11 @@ impl Provider for MultiProvider {
         // not apply global Claude/OpenAI/OpenRouter heuristics here: custom
         // OpenAI-compatible endpoints often use model IDs that look like other
         // providers' IDs, and GitHub Copilot uses Claude-looking dotted names.
-        if let Some(forced) = self.forced_provider {
+        if self.forced_provider().is_some() {
+            // The lock follows explicit prefixed switches (handled above).
+            // For unprefixed model names under a lock, treat the model string
+            // as provider-local on the locked provider.
+            let forced = self.forced_provider().unwrap();
             return self.set_model_on_provider(forced, requested_model);
         }
 
@@ -2659,7 +2689,7 @@ impl Provider for MultiProvider {
             active: RwLock::new(active),
             use_claude_cli: self.use_claude_cli,
             startup_notices: RwLock::new(Vec::new()),
-            forced_provider: self.forced_provider,
+            forced_provider: RwLock::new(self.forced_provider()),
             routes_memo: Mutex::new(None),
         };
 
@@ -2682,7 +2712,7 @@ impl Provider for MultiProvider {
         // Explicit CLI provider/model overrides remain stronger than config. The
         // forced provider is represented in process env, while the CLI model only
         // lives on the template, so restore that exact route after reconstruction.
-        if self.forced_provider.is_some() {
+        if self.forced_provider().is_some() {
             let active = self.active_provider();
             let current_model = self.model();
             let switch_request = self.fork_model_switch_request(active, &current_model);

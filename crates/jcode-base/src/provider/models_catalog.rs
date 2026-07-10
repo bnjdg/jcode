@@ -3,7 +3,10 @@ use super::*;
 /// Total per-request timeout for model catalog fetches. The shared HTTP
 /// client only sets a connect timeout, so without this a hung catalog request
 /// keeps the scope's refresh marked in-flight and the picker stays stale.
-const CATALOG_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+/// Set generously (60s): some OpenAI-compatible endpoints (e.g. z.ai, custom
+/// gateways) are slow on first-time model autodiscovery, and a premature
+/// timeout leaves the model picker stale with no retry until the next session.
+const CATALOG_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// HTTP status carried inside model catalog fetch errors so callers can
 /// distinguish auth rejections (401/403) from transient failures and recover

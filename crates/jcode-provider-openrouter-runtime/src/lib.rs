@@ -36,7 +36,8 @@ pub use jcode_provider_openrouter::{
 use jcode_provider_openrouter::{
     KIMI_FALLBACK_PROVIDERS, ModelCatalogRefreshState, ModelsCache, ParsedProvider, PinSource,
     ProviderPin, current_unix_secs, known_providers, load_disk_cache_entry,
-    load_endpoints_disk_cache, parse_model_spec, save_disk_cache_with_source,
+    load_endpoints_disk_cache, load_stale_disk_cache_entry,
+    load_stale_disk_cache_entry_for_namespace, parse_model_spec, save_disk_cache_with_source,
     save_disk_cache_with_source_for_namespace, save_endpoints_disk_cache,
 };
 use reqwest::Client;
@@ -552,10 +553,25 @@ async fn fetch_models_from_api(
             )
         })?;
 
-    if let Some(namespace) = cache_namespace.as_deref() {
-        save_disk_cache_with_source_for_namespace(namespace, &models, Some(&api_base));
+    // Only write the disk cache if the model list has actually changed.
+    // This avoids unnecessary disk I/O and cache invalidation for identical
+    // responses, which is common for stable endpoints polled on a schedule.
+    let new_fingerprint = models_fingerprint(&models);
+    let previous_fingerprint = if let Some(ns) = cache_namespace.as_deref() {
+        load_stale_disk_cache_entry_for_namespace(ns).map(|c| models_fingerprint(&c.models))
     } else {
-        save_disk_cache_with_source(&models, Some(&api_base));
+        load_stale_disk_cache_entry_for_namespace(
+            &jcode_provider_openrouter::configured_cache_namespace_pub(),
+        )
+        .map(|c| models_fingerprint(&c.models))
+    };
+
+    if previous_fingerprint.as_deref() != Some(new_fingerprint.as_str()) {
+        if let Some(namespace) = cache_namespace.as_deref() {
+            save_disk_cache_with_source_for_namespace(namespace, &models, Some(&api_base));
+        } else {
+            save_disk_cache_with_source(&models, Some(&api_base));
+        }
     }
 
     if let Some(now) = current_unix_secs() {
@@ -1760,6 +1776,15 @@ impl OpenRouterProvider {
         load_disk_cache_entry().filter(|entry| self.model_disk_cache_source_matches(entry))
     }
 
+    /// Load a stale (possibly expired) cache entry for stale-while-revalidate.
+    /// Used when the fresh cache is empty so the model picker still shows
+    /// previously discovered models while a background refresh runs.
+    pub(crate) fn load_stale_usable_model_disk_cache_entry(
+        &self,
+    ) -> Option<jcode_provider_openrouter::DiskCache> {
+        load_stale_disk_cache_entry().filter(|entry| self.model_disk_cache_source_matches(entry))
+    }
+
     fn begin_background_model_catalog_refresh(&self) -> bool {
         let Some(now) = current_unix_secs() else {
             return false;
@@ -2431,6 +2456,28 @@ impl OpenRouterProvider {
             drop(cache);
             self.maybe_schedule_model_catalog_refresh(cache_age, "disk cache");
             return Ok(cache_entry.models);
+        }
+
+        // Stale-while-revalidate: if the fresh TTL has expired but a stale
+        // cache file exists, serve it immediately and schedule a background
+        // refresh. This prevents a slow first-time (or re-discovery) HTTP
+        // request from blocking the model picker when we already have data
+        // on disk from a previous session.
+        if let Some(stale_entry) = self.load_stale_usable_model_disk_cache_entry() {
+            let cache_age = current_unix_secs()
+                .map(|now| now.saturating_sub(stale_entry.cached_at))
+                .unwrap_or(u64::MAX);
+            let mut cache = self.models_cache.write().await;
+            cache.models = stale_entry.models.clone();
+            cache.fetched = true;
+            cache.cached_at = Some(stale_entry.cached_at);
+            drop(cache);
+            jcode_base::logging::info(&format!(
+                "Serving stale model cache (age={}s) while scheduling background refresh",
+                cache_age
+            ));
+            self.maybe_schedule_model_catalog_refresh(cache_age, "stale disk cache");
+            return Ok(stale_entry.models);
         }
 
         fetch_models_from_api(

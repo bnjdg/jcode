@@ -94,7 +94,7 @@ fn test_available_models_display_uses_route_models_and_filters_placeholder_rows(
         active: RwLock::new(ActiveProvider::OpenAI),
         use_claude_cli: false,
         startup_notices: RwLock::new(Vec::new()),
-        forced_provider: None,
+        forced_provider: RwLock::new(None),
         routes_memo: std::sync::Mutex::new(None),
     };
 
@@ -141,7 +141,7 @@ fn test_cerebras_model_routes_are_profile_scoped_and_unique() {
                 active: RwLock::new(ActiveProvider::OpenRouter),
                 use_claude_cli: false,
                 startup_notices: RwLock::new(Vec::new()),
-                forced_provider: Some(ActiveProvider::OpenRouter),
+                forced_provider: RwLock::new(Some(ActiveProvider::OpenRouter)),
                 routes_memo: std::sync::Mutex::new(None),
             };
 
@@ -237,7 +237,7 @@ fn test_direct_chutes_ignores_legacy_openrouter_catalog_cache() {
                     active: RwLock::new(ActiveProvider::OpenRouter),
                     use_claude_cli: false,
                     startup_notices: RwLock::new(Vec::new()),
-                    forced_provider: Some(ActiveProvider::OpenRouter),
+                    forced_provider: RwLock::new(Some(ActiveProvider::OpenRouter)),
                     routes_memo: std::sync::Mutex::new(None),
                 };
 
@@ -295,7 +295,7 @@ fn test_auth_changed_preserves_existing_direct_profile_session() {
             active: RwLock::new(ActiveProvider::OpenRouter),
             use_claude_cli: false,
             startup_notices: RwLock::new(Vec::new()),
-            forced_provider: Some(ActiveProvider::OpenRouter),
+            forced_provider: RwLock::new(Some(ActiveProvider::OpenRouter)),
             routes_memo: std::sync::Mutex::new(None),
         };
 
@@ -355,7 +355,7 @@ fn test_auth_changed_replaces_template_direct_profile_for_new_logins() {
             active: RwLock::new(ActiveProvider::OpenRouter),
             use_claude_cli: false,
             startup_notices: RwLock::new(Vec::new()),
-            forced_provider: Some(ActiveProvider::OpenRouter),
+            forced_provider: RwLock::new(Some(ActiveProvider::OpenRouter)),
             routes_memo: std::sync::Mutex::new(None),
         };
 
@@ -407,7 +407,7 @@ fn test_state_space_openrouter_default_survives_switch_to_nvidia_nim() {
             active: RwLock::new(ActiveProvider::OpenRouter),
             use_claude_cli: false,
             startup_notices: RwLock::new(Vec::new()),
-            forced_provider: None,
+            forced_provider: RwLock::new(None),
             routes_memo: std::sync::Mutex::new(None),
         };
 
@@ -593,7 +593,7 @@ fn test_openrouter_and_compatible_profile_transition_invariants() {
             active: RwLock::new(ActiveProvider::OpenRouter),
             use_claude_cli: false,
             startup_notices: RwLock::new(Vec::new()),
-            forced_provider: None,
+            forced_provider: RwLock::new(None),
             routes_memo: std::sync::Mutex::new(None),
         };
 
@@ -665,7 +665,7 @@ fn test_set_model_accepts_bare_openai_openrouter_pin_when_openrouter_available()
                 active: RwLock::new(ActiveProvider::OpenAI),
                 use_claude_cli: false,
                 startup_notices: RwLock::new(Vec::new()),
-                forced_provider: None,
+                forced_provider: RwLock::new(None),
                 routes_memo: std::sync::Mutex::new(None),
             };
 
@@ -707,7 +707,7 @@ fn test_forced_openrouter_treats_claude_like_model_as_provider_local() {
                             active: RwLock::new(ActiveProvider::OpenRouter),
                             use_claude_cli: false,
                             startup_notices: RwLock::new(Vec::new()),
-                            forced_provider: Some(ActiveProvider::OpenRouter),
+                            forced_provider: RwLock::new(Some(ActiveProvider::OpenRouter)),
                             routes_memo: std::sync::Mutex::new(None),
                         };
 
@@ -752,7 +752,7 @@ fn test_forced_openrouter_preserves_custom_at_sign_model_ids() {
                             active: RwLock::new(ActiveProvider::OpenRouter),
                             use_claude_cli: false,
                             startup_notices: RwLock::new(Vec::new()),
-                            forced_provider: Some(ActiveProvider::OpenRouter),
+                            forced_provider: RwLock::new(Some(ActiveProvider::OpenRouter)),
                             routes_memo: std::sync::Mutex::new(None),
                         };
 
@@ -800,7 +800,7 @@ fn test_config_default_provider_openai_compatible_keeps_gpt_model_provider_local
                             active: RwLock::new(ActiveProvider::OpenRouter),
                             use_claude_cli: false,
                             startup_notices: RwLock::new(Vec::new()),
-                            forced_provider: None,
+                            forced_provider: RwLock::new(None),
                             routes_memo: std::sync::Mutex::new(None),
                         };
 
@@ -851,7 +851,7 @@ fn test_custom_compatible_model_routes_do_not_request_openrouter_rewrite() {
                             active: RwLock::new(ActiveProvider::OpenRouter),
                             use_claude_cli: false,
                             startup_notices: RwLock::new(Vec::new()),
-                            forced_provider: Some(ActiveProvider::OpenRouter),
+                            forced_provider: RwLock::new(Some(ActiveProvider::OpenRouter)),
                             routes_memo: std::sync::Mutex::new(None),
                         };
 
@@ -897,7 +897,7 @@ fn test_configured_direct_compatible_profiles_are_listed_without_openrouter_key(
                     active: RwLock::new(ActiveProvider::OpenAI),
                     use_claude_cli: false,
                     startup_notices: RwLock::new(Vec::new()),
-                    forced_provider: None,
+                    forced_provider: RwLock::new(None),
                     routes_memo: std::sync::Mutex::new(None),
                 };
 
@@ -979,7 +979,7 @@ input = ["image"]
             active: RwLock::new(ActiveProvider::Claude),
             use_claude_cli: false,
             startup_notices: RwLock::new(Vec::new()),
-            forced_provider: None,
+            forced_provider: RwLock::new(None),
             routes_memo: std::sync::Mutex::new(None),
         };
 
@@ -1026,7 +1026,7 @@ input = ["image"]
             active: RwLock::new(ActiveProvider::Claude),
             use_claude_cli: false,
             startup_notices: RwLock::new(Vec::new()),
-            forced_provider: None,
+            forced_provider: RwLock::new(None),
             routes_memo: std::sync::Mutex::new(None),
         };
         provider2
@@ -1061,7 +1061,7 @@ fn test_config_default_provider_deepseek_applies_without_openrouter_key() {
                 active: RwLock::new(ActiveProvider::Claude),
                 use_claude_cli: false,
                 startup_notices: RwLock::new(Vec::new()),
-                forced_provider: None,
+                forced_provider: RwLock::new(None),
                 routes_memo: std::sync::Mutex::new(None),
             };
 
@@ -1095,7 +1095,7 @@ fn test_profile_prefixed_model_switch_reinitializes_direct_compatible_runtime() 
                     active: RwLock::new(ActiveProvider::OpenAI),
                     use_claude_cli: false,
                     startup_notices: RwLock::new(Vec::new()),
-                    forced_provider: None,
+                    forced_provider: RwLock::new(None),
                     routes_memo: std::sync::Mutex::new(None),
                 };
 
@@ -1151,7 +1151,7 @@ fn test_openai_auth_mode_prefixed_model_switch_changes_credentials() {
             active: RwLock::new(ActiveProvider::OpenAI),
             use_claude_cli: false,
             startup_notices: RwLock::new(Vec::new()),
-            forced_provider: None,
+            forced_provider: RwLock::new(None),
             routes_memo: std::sync::Mutex::new(None),
         };
         let rt = enter_test_runtime();
@@ -1220,7 +1220,7 @@ fn test_anthropic_auth_mode_prefixed_model_switch_changes_credentials() {
             active: RwLock::new(ActiveProvider::Claude),
             use_claude_cli: false,
             startup_notices: RwLock::new(Vec::new()),
-            forced_provider: None,
+            forced_provider: RwLock::new(None),
             routes_memo: std::sync::Mutex::new(None),
         };
         let rt = enter_test_runtime();
@@ -1295,7 +1295,7 @@ fn test_config_default_provider_anthropic_api_pins_api_credential() {
                 active: RwLock::new(ActiveProvider::Claude),
                 use_claude_cli: false,
                 startup_notices: RwLock::new(Vec::new()),
-                forced_provider: None,
+                forced_provider: RwLock::new(None),
                 routes_memo: std::sync::Mutex::new(None),
             };
             let rt = enter_test_runtime();
@@ -1373,7 +1373,7 @@ fn test_config_default_model_with_credential_prefix_applies_model_and_pin() {
                 active: RwLock::new(ActiveProvider::Claude),
                 use_claude_cli: false,
                 startup_notices: RwLock::new(Vec::new()),
-                forced_provider: None,
+                forced_provider: RwLock::new(None),
                 routes_memo: std::sync::Mutex::new(None),
             };
             let rt = enter_test_runtime();
@@ -1446,7 +1446,7 @@ fn test_multi_provider_fork_switch_request_preserves_route_identity_state_space(
             active: RwLock::new(ActiveProvider::OpenAI),
             use_claude_cli: false,
             startup_notices: RwLock::new(Vec::new()),
-            forced_provider: None,
+            forced_provider: RwLock::new(None),
             routes_memo: std::sync::Mutex::new(None),
         };
 
@@ -1518,7 +1518,7 @@ fn test_multi_provider_fork_switch_request_preserves_route_identity_state_space(
             active: RwLock::new(ActiveProvider::Claude),
             use_claude_cli: false,
             startup_notices: RwLock::new(Vec::new()),
-            forced_provider: None,
+            forced_provider: RwLock::new(None),
             routes_memo: std::sync::Mutex::new(None),
         };
 
@@ -1557,7 +1557,7 @@ fn test_multi_provider_fork_switch_request_preserves_route_identity_state_space(
             active: RwLock::new(ActiveProvider::OpenAI),
             use_claude_cli: false,
             startup_notices: RwLock::new(Vec::new()),
-            forced_provider: None,
+            forced_provider: RwLock::new(None),
             routes_memo: std::sync::Mutex::new(None),
         };
         provider
@@ -1590,7 +1590,7 @@ fn test_multi_provider_fork_switch_request_preserves_route_identity_state_space(
                 active: RwLock::new(ActiveProvider::OpenRouter),
                 use_claude_cli: false,
                 startup_notices: RwLock::new(Vec::new()),
-                forced_provider: None,
+                forced_provider: RwLock::new(None),
                 routes_memo: std::sync::Mutex::new(None),
             };
 
@@ -1624,7 +1624,7 @@ fn test_deepseek_direct_profile_supports_reasoning_effort_via_multi_provider() {
                 active: RwLock::new(ActiveProvider::OpenAI),
                 use_claude_cli: false,
                 startup_notices: RwLock::new(Vec::new()),
-                forced_provider: None,
+                forced_provider: RwLock::new(None),
                 routes_memo: std::sync::Mutex::new(None),
             };
 
@@ -1671,7 +1671,7 @@ fn test_forced_copilot_treats_claude_like_model_as_provider_local() {
             active: RwLock::new(ActiveProvider::Copilot),
             use_claude_cli: false,
             startup_notices: RwLock::new(Vec::new()),
-            forced_provider: Some(ActiveProvider::Copilot),
+            forced_provider: RwLock::new(Some(ActiveProvider::Copilot)),
             routes_memo: std::sync::Mutex::new(None),
         };
 
@@ -1685,7 +1685,7 @@ fn test_forced_copilot_treats_claude_like_model_as_provider_local() {
 }
 
 #[test]
-fn test_provider_specific_model_prefix_cannot_bypass_provider_lock() {
+fn test_provider_specific_model_prefix_follows_provider_lock() {
     with_clean_provider_test_env(|| {
         with_env_var("OPENROUTER_API_KEY", "test-openrouter-key", || {
             let openrouter =
@@ -1705,20 +1705,18 @@ fn test_provider_specific_model_prefix_cannot_bypass_provider_lock() {
                 active: RwLock::new(ActiveProvider::OpenRouter),
                 use_claude_cli: false,
                 startup_notices: RwLock::new(Vec::new()),
-                forced_provider: Some(ActiveProvider::OpenRouter),
+                forced_provider: RwLock::new(Some(ActiveProvider::OpenRouter)),
                 routes_memo: std::sync::Mutex::new(None),
             };
 
-            let err = provider
+            // An explicit provider-prefixed model switch should follow the
+            // user's choice, not be blocked by a stale provider lock. The lock
+            // moves to the new provider so failover stays isolated there.
+            provider
                 .set_model("cursor:gpt-5")
-                .expect_err("explicit cursor prefix should not bypass an OpenRouter lock");
+                .expect("explicit cursor prefix should follow the switch, not be blocked");
 
-            assert!(
-                err.to_string().contains("--provider is locked"),
-                "expected provider lock error, got: {}",
-                err
-            );
-            assert_eq!(provider.active_provider(), ActiveProvider::OpenRouter);
+            assert_eq!(provider.active_provider(), ActiveProvider::Cursor);
         })
     });
 }

@@ -344,6 +344,12 @@ fn configured_cache_namespace() -> String {
     sanitize_cache_namespace(&raw)
 }
 
+/// Public accessor for the configured cache namespace, used by downstream
+/// runtimes for fingerprint-based conditional disk writes.
+pub fn configured_cache_namespace_pub() -> String {
+    configured_cache_namespace()
+}
+
 fn cache_path_for_namespace(namespace: &str) -> PathBuf {
     let namespace = sanitize_cache_namespace(namespace);
     if let Ok(path) = std::env::var("JCODE_HOME") {
@@ -410,6 +416,49 @@ pub fn load_disk_cache_entry() -> Option<DiskCache> {
 
 pub fn load_disk_cache_entry_for_namespace(namespace: &str) -> Option<DiskCache> {
     load_disk_cache_entry_from_path(cache_path_for_namespace(namespace))
+}
+
+/// Load a cache entry ignoring the TTL freshness check.
+///
+/// This is used for stale-while-revalidate: when the cache is expired but a
+/// background refresh is in-flight (or about to be scheduled), the stale entry
+/// is still served so the model picker is populated immediately instead of
+/// blocking on a potentially slow first-time HTTP discovery.
+pub fn load_stale_disk_cache_entry() -> Option<DiskCache> {
+    load_stale_disk_cache_entry_from_path(cache_path())
+}
+
+/// Stale-while-revalidate variant for a specific cache namespace.
+pub fn load_stale_disk_cache_entry_for_namespace(namespace: &str) -> Option<DiskCache> {
+    load_stale_disk_cache_entry_from_path(cache_path_for_namespace(namespace))
+}
+
+fn load_stale_disk_cache_entry_from_path(path: PathBuf) -> Option<DiskCache> {
+    let modified_at = disk_cache_modified_at(&path);
+
+    // Reuse the memo to avoid re-reading the same file repeatedly.
+    if let Ok(memo) = DISK_CACHE_MEMO.lock()
+        && let Some(entry) = memo.get(&path)
+        && entry.modified_at == modified_at
+    {
+        return entry.cache.clone();
+    }
+
+    let loaded = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|content| serde_json::from_str::<DiskCache>(&content).ok());
+
+    if let Ok(mut memo) = DISK_CACHE_MEMO.lock() {
+        memo.insert(
+            path,
+            DiskCacheMemoEntry {
+                modified_at,
+                cache: loaded.clone(),
+            },
+        );
+    }
+
+    loaded
 }
 
 pub fn load_disk_cache() -> Option<Vec<ModelInfo>> {

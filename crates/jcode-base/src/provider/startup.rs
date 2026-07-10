@@ -294,7 +294,7 @@ impl MultiProvider {
             active: RwLock::new(active),
             use_claude_cli,
             startup_notices: RwLock::new(Vec::new()),
-            forced_provider,
+            forced_provider: RwLock::new(forced_provider),
             routes_memo: Mutex::new(None),
         };
 
@@ -426,7 +426,7 @@ impl MultiProvider {
     /// Create with explicit initial provider preference
     pub fn with_preference(prefer_openai: bool) -> Self {
         let provider = Self::new();
-        if provider.forced_provider.is_none()
+        if provider.forced_provider().is_none()
             && prefer_openai
             && provider.openai_provider().is_some()
         {
@@ -440,7 +440,7 @@ impl MultiProvider {
 
     pub fn with_preference_fast(prefer_openai: bool) -> Self {
         let provider = Self::new_fast();
-        if provider.forced_provider.is_none()
+        if provider.forced_provider().is_none()
             && prefer_openai
             && provider.openai_provider().is_some()
         {

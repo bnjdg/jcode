@@ -203,7 +203,7 @@ fn test_multi_provider_with_openai() -> MultiProvider {
         active: RwLock::new(ActiveProvider::OpenAI),
         use_claude_cli: false,
         startup_notices: RwLock::new(Vec::new()),
-        forced_provider: None,
+        forced_provider: RwLock::new(None),
         routes_memo: std::sync::Mutex::new(None),
     }
 }
@@ -997,7 +997,7 @@ fn test_multi_provider_with_cursor() -> MultiProvider {
         active: RwLock::new(ActiveProvider::Cursor),
         use_claude_cli: false,
         startup_notices: RwLock::new(Vec::new()),
-        forced_provider: None,
+        forced_provider: RwLock::new(None),
         routes_memo: std::sync::Mutex::new(None),
     }
 }
