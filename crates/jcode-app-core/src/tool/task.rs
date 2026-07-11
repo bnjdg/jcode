@@ -23,10 +23,13 @@ impl SubagentTool {
         Self { provider, registry }
     }
 
-    fn preferred_parent_subagent_model(parent_session_id: &str) -> Option<String> {
-        Session::load(parent_session_id)
-            .ok()
-            .and_then(|session| session.subagent_model)
+    fn inherit_parent_route_identity(parent: &Session, child: &mut Session) {
+        if child.provider_key.is_none() {
+            child.provider_key = parent.provider_key.clone();
+        }
+        if child.route_api_method.is_none() {
+            child.route_api_method = parent.route_api_method.clone();
+        }
     }
 
     fn resolve_model(
@@ -137,7 +140,13 @@ impl Tool for SubagentTool {
         } else {
             Session::create(Some(ctx.session_id.clone()), Some(subagent_title(&params)))
         };
-        let parent_subagent_model = Self::preferred_parent_subagent_model(&ctx.session_id);
+        let parent_session = Session::load(&ctx.session_id).ok();
+        if let Some(parent) = parent_session.as_ref() {
+            Self::inherit_parent_route_identity(parent, &mut session);
+        }
+        let parent_subagent_model = parent_session
+            .as_ref()
+            .and_then(|session| session.subagent_model.clone());
         let provider_model = self.provider.model();
         let resolved_model = Self::resolve_model(
             params.model.as_deref(),
@@ -401,6 +410,23 @@ mod tests {
         subagent_display_title,
     };
     use crate::protocol::HistoryMessage;
+    use crate::session::Session;
+
+    #[test]
+    fn subagent_child_inherits_parent_provider_route_identity() {
+        let mut parent = Session::create(None, Some("parent".to_string()));
+        parent.provider_key = Some("claude-api".to_string());
+        parent.route_api_method = Some("claude-api".to_string());
+
+        let mut child = Session::create(Some(parent.id.clone()), Some("child".to_string()));
+        child.provider_key = None;
+        child.route_api_method = None;
+
+        super::SubagentTool::inherit_parent_route_identity(&parent, &mut child);
+
+        assert_eq!(child.provider_key.as_deref(), Some("claude-api"));
+        assert_eq!(child.route_api_method.as_deref(), Some("claude-api"));
+    }
 
     #[test]
     fn subagent_display_title_includes_type_and_model() {
