@@ -3262,6 +3262,7 @@ dependencies = [
  "global-hotkey",
  "hex",
  "jcode-build-meta",
+ "jcode-provider-anthropic-compatible-runtime",
  "jcode-provider-anthropic-runtime",
  "jcode-provider-antigravity-runtime",
  "jcode-provider-claude-cli-runtime",
@@ -3687,6 +3688,24 @@ dependencies = [
  "jcode-provider-core",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "jcode-provider-anthropic-compatible-runtime"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "futures",
+ "jcode-base",
+ "jcode-message-types",
+ "jcode-provider-anthropic",
+ "jcode-provider-core",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-stream",
 ]
 
 [[package]]

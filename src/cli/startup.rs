@@ -165,6 +165,21 @@ pub fn register_external_provider_runtimes() {
         };
         Ok(provider)
     });
+    // Anthropic-compatible named profiles (`provider_type = "anthropic-compatible"`)
+    // route to a dedicated runtime instead of the OpenAI-compatible/OpenRouter
+    // transport. Same parameterized-factory contract as OpenRouter above.
+    crate::provider::external::register_anthropic_compatible_factory(|spec| {
+        use crate::provider::external::AnthropicCompatibleRuntimeSpec;
+        use jcode_provider_anthropic_compatible_runtime::AnthropicCompatibleProvider;
+        let provider: std::sync::Arc<dyn crate::provider::Provider> = match spec {
+            AnthropicCompatibleRuntimeSpec::NamedProfile { name, config } => {
+                std::sync::Arc::new(AnthropicCompatibleProvider::new_anthropic_compatible(
+                    &name, &config,
+                )?)
+            }
+        };
+        Ok(provider)
+    });
     crate::provider::external::register_profile_catalog_refresh(
         jcode_provider_openrouter_runtime::maybe_schedule_openai_compatible_profile_catalog_refresh,
     );

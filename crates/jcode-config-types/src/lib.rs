@@ -343,6 +343,8 @@ pub enum NamedProviderType {
     #[default]
     OpenAiCompatible,
     OpenRouter,
+    #[serde(alias = "anthropic-compatible", alias = "anthropic_compatible")]
+    AnthropicCompatible,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -1720,4 +1722,23 @@ pub struct FusionConfig {
 
 fn default_fusion_max_images() -> usize {
     10
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn anthropic_compatible_type_parses() {
+        let json = r#"{"type":"anthropic-compatible","base_url":"https://api.z.ai/api/anthropic","api_key_env":"Z_AI_API_KEY"}"#;
+        let cfg: NamedProviderConfig = serde_json::from_str(json).expect("parse");
+        assert_eq!(cfg.provider_type, NamedProviderType::AnthropicCompatible);
+        assert_eq!(cfg.base_url, "https://api.z.ai/api/anthropic");
+
+        // underscore alias form
+        let cfg2: NamedProviderConfig = serde_json::from_str(
+            r#"{"type":"anthropic_compatible","base_url":"x"}"#,
+        ).expect("parse alias");
+        assert_eq!(cfg2.provider_type, NamedProviderType::AnthropicCompatible);
+    }
 }

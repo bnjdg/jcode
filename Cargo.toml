@@ -59,6 +59,7 @@ members = [
     "crates/jcode-provider-openrouter-runtime",
     "crates/jcode-provider-anthropic-runtime",
     "crates/jcode-provider-openai-runtime",
+    "crates/jcode-provider-anthropic-compatible-runtime",
     "crates/jcode-provider-doctor",
     "crates/jcode-tui-markdown",
     "crates/jcode-tui-messages",
@@ -191,6 +192,7 @@ jcode-provider-copilot-runtime = { path = "crates/jcode-provider-copilot-runtime
 jcode-provider-claude-cli-runtime = { path = "crates/jcode-provider-claude-cli-runtime" }
 jcode-provider-openrouter-runtime = { path = "crates/jcode-provider-openrouter-runtime" }
 jcode-provider-anthropic-runtime = { path = "crates/jcode-provider-anthropic-runtime" }
+jcode-provider-anthropic-compatible-runtime = { path = "crates/jcode-provider-anthropic-compatible-runtime" }
 jcode-provider-openai-runtime = { path = "crates/jcode-provider-openai-runtime" }
 jcode-selfdev-types = { path = "crates/jcode-selfdev-types" }
 

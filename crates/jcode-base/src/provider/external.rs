@@ -178,6 +178,65 @@ pub fn instantiate_openrouter_runtime(
     }
 }
 
+/// Construction spec for the Anthropic-compatible runtime family.
+///
+/// Named profiles whose `provider_type` is `AnthropicCompatible` are routed
+/// here instead of through the OpenRouter factory. The composition root
+/// registers one parameterized factory for this runtime, mirroring the
+/// OpenRouter pattern.
+#[derive(Debug, Clone)]
+pub enum AnthropicCompatibleRuntimeSpec {
+    /// User-defined named anthropic-compatible provider from config
+    /// (`[providers.<name>]` in config.toml with
+    /// `provider_type = "anthropic-compatible"`).
+    NamedProfile {
+        name: String,
+        config: crate::config::NamedProviderConfig,
+    },
+}
+
+type AnthropicCompatibleFactory = Arc<
+    dyn Fn(AnthropicCompatibleRuntimeSpec) -> anyhow::Result<Arc<dyn Provider>> + Send + Sync,
+>;
+
+fn anthropic_compatible_factory_slot() -> &'static RwLock<Option<AnthropicCompatibleFactory>> {
+    static SLOT: OnceLock<RwLock<Option<AnthropicCompatibleFactory>>> = OnceLock::new();
+    SLOT.get_or_init(|| RwLock::new(None))
+}
+
+/// Register the parameterized Anthropic-compatible runtime factory.
+pub fn register_anthropic_compatible_factory<F>(factory: F)
+where
+    F: Fn(AnthropicCompatibleRuntimeSpec) -> anyhow::Result<Arc<dyn Provider>>
+        + Send
+        + Sync
+        + 'static,
+{
+    *anthropic_compatible_factory_slot()
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Arc::new(factory));
+}
+
+/// Instantiate an Anthropic-compatible runtime for `spec`.
+///
+/// Errors either bubble the runtime constructor's failure or report the
+/// missing composition-root registration.
+pub fn instantiate_anthropic_compatible_runtime(
+    spec: AnthropicCompatibleRuntimeSpec,
+) -> anyhow::Result<Arc<dyn Provider>> {
+    let factory = anthropic_compatible_factory_slot()
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone();
+    match factory {
+        Some(factory) => factory(spec),
+        None => anyhow::bail!(
+            "no anthropic-compatible runtime factory registered; the composition root must call \
+             register_anthropic_compatible_factory() at startup"
+        ),
+    }
+}
+
 fn registry() -> &'static RwLock<HashMap<&'static str, Factory>> {
     static REGISTRY: OnceLock<RwLock<HashMap<&'static str, Factory>>> = OnceLock::new();
     REGISTRY.get_or_init(|| RwLock::new(HashMap::new()))

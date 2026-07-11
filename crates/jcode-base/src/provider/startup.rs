@@ -184,22 +184,57 @@ impl MultiProvider {
             let named_profile = std::env::var("JCODE_NAMED_PROVIDER_PROFILE")
                 .ok()
                 .or_else(|| default_named_provider_profile.clone());
-            let spec = named_profile
-                .as_deref()
-                .and_then(|profile_name| {
-                    cfg.providers.get(profile_name).map(|profile| {
-                        external::OpenRouterRuntimeSpec::NamedProfile {
-                            name: profile_name.to_string(),
-                            config: profile.clone(),
-                        }
-                    })
+
+            // Classify the named profile BEFORE instantiating, so that a failed
+            // anthropic-compatible runtime is NOT retried through the OpenRouter
+            // transport (which speaks the wrong protocol for such a profile).
+            let anthropic_profile_name = named_profile.as_deref().filter(|&profile_name| {
+                cfg.providers.get(profile_name).map_or(false, |p| {
+                    p.provider_type == crate::config::NamedProviderType::AnthropicCompatible
                 })
-                .unwrap_or(external::OpenRouterRuntimeSpec::Default);
-            match external::instantiate_openrouter_runtime(spec) {
-                Ok(p) => Some(p),
-                Err(e) => {
-                    crate::logging::info(&format!("Failed to initialize OpenRouter: {}", e));
-                    None
+            });
+
+            if let Some(profile_name) = anthropic_profile_name {
+                // Anthropic-compatible profile: instantiate via the anthropic
+                // factory ONLY. On failure, fall back to None — never retry this
+                // profile through the OpenRouter/OpenAI transport.
+                let profile = cfg.providers.get(profile_name).expect("checked above");
+                match external::instantiate_anthropic_compatible_runtime(
+                    external::AnthropicCompatibleRuntimeSpec::NamedProfile {
+                        name: profile_name.to_string(),
+                        config: profile.clone(),
+                    },
+                ) {
+                    Ok(p) => Some(p),
+                    Err(e) => {
+                        crate::logging::info(&format!(
+                            "Failed to initialize anthropic-compatible provider '{}': {}",
+                            profile_name, e
+                        ));
+                        None
+                    }
+                }
+            } else {
+                // Non-anthropic named profile, or no profile → OpenRouter path.
+                // (anthropic_profile_name is None here, so the NamedProfile spec
+                // is only ever built for profiles that are NOT anthropic-compatible.)
+                let spec = named_profile
+                    .as_deref()
+                    .and_then(|profile_name| {
+                        cfg.providers.get(profile_name).map(|profile| {
+                            external::OpenRouterRuntimeSpec::NamedProfile {
+                                name: profile_name.to_string(),
+                                config: profile.clone(),
+                            }
+                        })
+                    })
+                    .unwrap_or(external::OpenRouterRuntimeSpec::Default);
+                match external::instantiate_openrouter_runtime(spec) {
+                    Ok(p) => Some(p),
+                    Err(e) => {
+                        crate::logging::info(&format!("Failed to initialize OpenRouter: {}", e));
+                        None
+                    }
                 }
             }
         } else {

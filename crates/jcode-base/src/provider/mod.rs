@@ -899,6 +899,19 @@ impl MultiProvider {
                 });
             if let Some(provider) = existing {
                 provider
+            } else if config.provider_type
+                == crate::config::NamedProviderType::AnthropicCompatible
+            {
+                // Route anthropic-compatible profiles to their own runtime.
+                let provider = external::instantiate_anthropic_compatible_runtime(
+                    external::AnthropicCompatibleRuntimeSpec::NamedProfile {
+                        name: profile_name.to_string(),
+                        config: config.clone(),
+                    },
+                )?;
+                registry
+                    .install_compatible_profile(profile_name.to_string(), Arc::clone(&provider));
+                provider
             } else {
                 let provider = external::instantiate_openrouter_runtime(
                     external::OpenRouterRuntimeSpec::NamedProfile {
