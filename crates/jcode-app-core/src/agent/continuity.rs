@@ -9,6 +9,33 @@ pub struct ContinuityCapsule {
     pub tool_summaries: Vec<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HandoffMode {
+    Full,
+    TailWithCapsule,
+    CapsuleOnly,
+}
+
+pub fn choose_handoff_mode(
+    total_messages: usize,
+    estimated_tokens: usize,
+    cross_provider: bool,
+) -> HandoffMode {
+    if cross_provider {
+        if estimated_tokens >= 200_000 || total_messages >= 500 {
+            HandoffMode::CapsuleOnly
+        } else if estimated_tokens >= 16_000 || total_messages >= 40 {
+            HandoffMode::TailWithCapsule
+        } else {
+            HandoffMode::Full
+        }
+    } else if estimated_tokens >= 150_000 || total_messages >= 300 {
+        HandoffMode::TailWithCapsule
+    } else {
+        HandoffMode::Full
+    }
+}
+
 impl ContinuityCapsule {
     pub fn from_messages(messages: &[Message], max_recent_messages: usize) -> Self {
         let objective = messages
@@ -205,5 +232,34 @@ mod tests {
         assert!(!prompt.contains("ToolUse"));
         assert!(prompt.contains("bash"));
         assert!(prompt.contains("cat huge.log"));
+    }
+
+    #[test]
+    fn handoff_policy_keeps_small_same_provider_context_full() {
+        assert_eq!(choose_handoff_mode(20, 8_000, false), HandoffMode::Full);
+    }
+
+    #[test]
+    fn handoff_policy_compacts_large_same_provider_context() {
+        assert_eq!(
+            choose_handoff_mode(400, 180_000, false),
+            HandoffMode::TailWithCapsule
+        );
+    }
+
+    #[test]
+    fn handoff_policy_capsules_cross_provider_huge_context() {
+        assert_eq!(
+            choose_handoff_mode(900, 450_000, true),
+            HandoffMode::CapsuleOnly
+        );
+    }
+
+    #[test]
+    fn handoff_policy_uses_tail_and_capsule_for_cross_provider_medium_context() {
+        assert_eq!(
+            choose_handoff_mode(80, 45_000, true),
+            HandoffMode::TailWithCapsule
+        );
     }
 }
