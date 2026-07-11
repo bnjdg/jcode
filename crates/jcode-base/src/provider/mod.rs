@@ -70,6 +70,7 @@ pub use jcode_provider_core::{
     pick_next_fallback_route_with_options,
 };
 pub use jcode_provider_core::{ProviderFailoverPrompt, parse_failover_prompt_message};
+pub use model_router::{RoutingDecision, TurnSignals};
 pub use route_builders::{
     build_anthropic_oauth_route, build_copilot_route, build_openai_api_key_route,
     build_openai_oauth_route, build_openrouter_auto_route, build_openrouter_endpoint_route,
@@ -79,7 +80,6 @@ pub use route_builders::{
 pub(crate) use routing::{
     anthropic_api_key_route_availability, anthropic_oauth_route_availability,
 };
-pub use model_router::{RoutingDecision, TurnSignals};
 pub use vision_fusion::{count_images, fuse_images, messages_contain_images};
 
 /// Process-wide handle to the live agent provider.
