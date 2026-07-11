@@ -302,13 +302,23 @@ impl Agent {
                 && original_model.is_some()
             {
                 logging::info(&format!(
-                    "Model routing: normalizing tool transcript for provider-neutral handoff to '{}'",
+                    "Model routing: building continuity capsule for provider-neutral handoff to '{}'",
                     routing_model.as_deref().unwrap_or("unknown")
                 ));
-                handoff_messages =
-                    crate::provider::model_router::normalize_tool_transcript_for_provider_handoff(
-                        send_messages,
-                    );
+                let handoff_mode = super::continuity::choose_handoff_mode(
+                    send_messages.len(),
+                    estimated_input_tokens,
+                    true,
+                );
+                let max_recent_messages = match handoff_mode {
+                    super::continuity::HandoffMode::CapsuleOnly => 0,
+                    super::continuity::HandoffMode::Full
+                    | super::continuity::HandoffMode::TailWithCapsule => 8,
+                };
+                handoff_messages = super::continuity::provider_neutral_handoff_messages(
+                    send_messages,
+                    max_recent_messages,
+                );
                 &handoff_messages
             } else {
                 send_messages

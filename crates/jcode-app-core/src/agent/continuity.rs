@@ -36,6 +36,18 @@ pub fn choose_handoff_mode(
     }
 }
 
+pub(super) fn provider_neutral_handoff_messages(
+    messages: &[Message],
+    max_recent_messages: usize,
+) -> Vec<Message> {
+    let capsule = ContinuityCapsule::from_messages(messages, max_recent_messages).to_prompt();
+    let mut handoff = vec![Message::user(&capsule)];
+    handoff.extend(
+        crate::provider::model_router::normalize_tool_transcript_for_provider_handoff(messages),
+    );
+    handoff
+}
+
 impl ContinuityCapsule {
     pub fn from_messages(messages: &[Message], max_recent_messages: usize) -> Self {
         let objective = messages
@@ -260,6 +272,33 @@ mod tests {
         assert_eq!(
             choose_handoff_mode(80, 45_000, true),
             HandoffMode::TailWithCapsule
+        );
+    }
+
+    #[test]
+    fn provider_neutral_handoff_prepends_capsule_and_removes_raw_tool_blocks() {
+        let messages = vec![
+            Message::user("Continue rain101 reset investigation"),
+            assistant_with_tool(),
+            tool_result(),
+        ];
+
+        let handoff = provider_neutral_handoff_messages(&messages, 4);
+
+        assert!(handoff.len() >= 2);
+        let first_text = first_text_block(&handoff[0]).expect("capsule text");
+        assert!(first_text.contains("# Continuity Capsule"));
+        assert!(first_text.contains("Continue rain101 reset investigation"));
+        assert!(first_text.contains("found reset mismatch"));
+        assert!(
+            handoff
+                .iter()
+                .all(|message| message.content.iter().all(|block| {
+                    !matches!(
+                        block,
+                        ContentBlock::ToolUse { .. } | ContentBlock::ToolResult { .. }
+                    )
+                }))
         );
     }
 }
