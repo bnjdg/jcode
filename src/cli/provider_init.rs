@@ -1525,6 +1525,34 @@ async fn init_provider_with_options(
         | ProviderChoice::GeminiApi
         | ProviderChoice::OpenaiCompatible => {
             disable_subscription_runtime_mode();
+            // Named profiles whose `provider_type` is `AnthropicCompatible`
+            // must use the Anthropic Messages runtime, not the OpenAI-compatible
+            // (OpenRouter) one. Short-circuit BEFORE the openai-specific setup
+            // (`apply_openai_compatible_runtime` + the "OpenAI-compatible API"
+            // notice) runs, otherwise the profile's anthropic base_url gets hit
+            // with `/chat/completions`. Non-anthropic named profiles and the
+            // catalog openai-compatible path keep the existing OpenRouter flow
+            // below, unchanged. Mirrors the dispatch already present in
+            // jcode-base's startup.rs / provider/mod.rs route path.
+            if let Ok(profile_name) = std::env::var("JCODE_NAMED_PROVIDER_PROFILE") {
+                let cfg = crate::config::config();
+                if let Some(named_profile) = cfg.providers.get(&profile_name)
+                    && named_profile.provider_type
+                        == crate::config::NamedProviderType::AnthropicCompatible
+                {
+                    init_notice(&format!(
+                        "Using {} via Anthropic-compatible API (provider locked)",
+                        profile_name
+                    ));
+                    return Ok(Arc::new(
+                        jcode_provider_anthropic_compatible_runtime::AnthropicCompatibleProvider::new_anthropic_compatible(
+                            &profile_name,
+                            named_profile,
+                        )?,
+                    ));
+                }
+            }
+
             let profile = profile_for_choice(choice)
                 .ok_or_else(|| anyhow::anyhow!("missing provider profile for choice"))?;
             if std::env::var_os("JCODE_NAMED_PROVIDER_PROFILE").is_none() {
