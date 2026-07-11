@@ -276,6 +276,49 @@ mod tests {
     }
 
     #[test]
+    fn handoff_policy_boundary_thresholds_are_exact() {
+        // Cross-provider: below 16k tokens and under 40 messages stays Full
+        assert_eq!(choose_handoff_mode(39, 15_999, true), HandoffMode::Full);
+        // Cross-provider: exactly 16k flips to TailWithCapsule
+        assert_eq!(
+            choose_handoff_mode(39, 16_000, true),
+            HandoffMode::TailWithCapsule
+        );
+        // Cross-provider: exactly 40 messages flips to TailWithCapsule
+        assert_eq!(
+            choose_handoff_mode(40, 15_999, true),
+            HandoffMode::TailWithCapsule
+        );
+        // Cross-provider: exactly 200k flips to CapsuleOnly
+        assert_eq!(
+            choose_handoff_mode(10, 200_000, true),
+            HandoffMode::CapsuleOnly
+        );
+        // Cross-provider: exactly 500 messages flips to CapsuleOnly
+        assert_eq!(
+            choose_handoff_mode(500, 10_000, true),
+            HandoffMode::CapsuleOnly
+        );
+        // Same-provider: below 150k stays Full
+        assert_eq!(choose_handoff_mode(299, 149_999, false), HandoffMode::Full);
+        // Same-provider: exactly 150k flips to TailWithCapsule
+        assert_eq!(
+            choose_handoff_mode(299, 150_000, false),
+            HandoffMode::TailWithCapsule
+        );
+        // Same-provider: exactly 300 messages flips to TailWithCapsule
+        assert_eq!(
+            choose_handoff_mode(300, 10_000, false),
+            HandoffMode::TailWithCapsule
+        );
+        // Same-provider never escalates to CapsuleOnly
+        assert_eq!(
+            choose_handoff_mode(9999, 999_999, false),
+            HandoffMode::TailWithCapsule
+        );
+    }
+
+    #[test]
     fn provider_neutral_handoff_prepends_capsule_and_removes_raw_tool_blocks() {
         let messages = vec![
             Message::user("Continue rain101 reset investigation"),
