@@ -1,0 +1,209 @@
+use crate::message::{ContentBlock, Message, Role};
+
+const MAX_TEXT_CHARS: usize = 600;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContinuityCapsule {
+    pub objective: Option<String>,
+    pub recent_tail: Vec<String>,
+    pub tool_summaries: Vec<String>,
+}
+
+impl ContinuityCapsule {
+    pub fn from_messages(messages: &[Message], max_recent_messages: usize) -> Self {
+        let objective = messages
+            .iter()
+            .find(|message| message.role == Role::User)
+            .and_then(first_text_block)
+            .map(trim_for_capsule);
+
+        let mut tool_names_by_id = std::collections::HashMap::<String, String>::new();
+        let mut tool_summaries = Vec::new();
+        for message in messages {
+            for block in &message.content {
+                match block {
+                    ContentBlock::ToolUse {
+                        id, name, input, ..
+                    } => {
+                        tool_names_by_id.insert(id.clone(), name.clone());
+                        tool_summaries.push(format!(
+                            "tool `{}` requested with input: {}",
+                            name,
+                            trim_for_capsule(&input.to_string())
+                        ));
+                    }
+                    ContentBlock::ToolResult {
+                        tool_use_id,
+                        content,
+                        is_error,
+                    } => {
+                        let name = tool_names_by_id
+                            .get(tool_use_id)
+                            .map(String::as_str)
+                            .unwrap_or("tool");
+                        let status = if is_error.unwrap_or(false) {
+                            "error"
+                        } else {
+                            "success"
+                        };
+                        tool_summaries.push(format!(
+                            "tool `{}` result ({}): {}",
+                            name,
+                            status,
+                            trim_for_capsule(content)
+                        ));
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        let recent_tail = messages
+            .iter()
+            .rev()
+            .filter_map(message_summary)
+            .take(max_recent_messages)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+
+        Self {
+            objective,
+            recent_tail,
+            tool_summaries,
+        }
+    }
+
+    pub fn to_prompt(&self) -> String {
+        let mut out = String::from("# Continuity Capsule\n\n");
+        out.push_str("## Current objective\n");
+        out.push_str(
+            self.objective
+                .as_deref()
+                .filter(|value| !value.trim().is_empty())
+                .unwrap_or("Continue the active task from the provided working state."),
+        );
+        out.push_str("\n\n## Recent live tail\n");
+        if self.recent_tail.is_empty() {
+            out.push_str("- (no recent text messages)\n");
+        } else {
+            for item in &self.recent_tail {
+                out.push_str("- ");
+                out.push_str(item);
+                out.push('\n');
+            }
+        }
+        out.push_str("\n## Tool results that matter\n");
+        if self.tool_summaries.is_empty() {
+            out.push_str("- (no recent tool activity)\n");
+        } else {
+            for item in &self.tool_summaries {
+                out.push_str("- ");
+                out.push_str(item);
+                out.push('\n');
+            }
+        }
+        out.push_str("\n## Handoff instruction\nContinue from this working state. Do not re-read broad history unless a missing fact is required.\n");
+        out
+    }
+}
+
+fn first_text_block(message: &Message) -> Option<&str> {
+    message.content.iter().find_map(|block| match block {
+        ContentBlock::Text { text, .. } => Some(text.as_str()),
+        _ => None,
+    })
+}
+
+fn message_summary(message: &Message) -> Option<String> {
+    let text = first_text_block(message)?;
+    let role = match message.role {
+        Role::User => "user",
+        Role::Assistant => "assistant",
+    };
+    Some(format!("{}: {}", role, trim_for_capsule(text)))
+}
+
+fn trim_for_capsule(value: &str) -> String {
+    let normalized = value.split_whitespace().collect::<Vec<_>>().join(" ");
+    if normalized.chars().count() <= MAX_TEXT_CHARS {
+        return normalized;
+    }
+    let mut trimmed: String = normalized.chars().take(MAX_TEXT_CHARS).collect();
+    trimmed.push('…');
+    trimmed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn assistant_with_tool() -> Message {
+        Message {
+            role: Role::Assistant,
+            content: vec![ContentBlock::ToolUse {
+                id: "toolu_123".to_string(),
+                name: "bash".to_string(),
+                input: json!({"command":"cat huge.log"}),
+                thought_signature: Some("provider-native-signature".to_string()),
+            }],
+            timestamp: None,
+            tool_duration_ms: None,
+        }
+    }
+
+    fn tool_result() -> Message {
+        Message {
+            role: Role::User,
+            content: vec![ContentBlock::ToolResult {
+                tool_use_id: "toolu_123".to_string(),
+                content: "found reset mismatch at mtk_eth_soc.c:123".to_string(),
+                is_error: Some(false),
+            }],
+            timestamp: None,
+            tool_duration_ms: Some(42),
+        }
+    }
+
+    #[test]
+    fn capsule_includes_objective_recent_tail_and_tool_summary() {
+        let messages = vec![
+            Message::user("Investigate why rain101 eth0 TX stalls"),
+            Message::assistant_text("I will compare cleanroom and E5 reset order."),
+            assistant_with_tool(),
+            tool_result(),
+            Message::assistant_text("The likely issue is reset ordering."),
+        ];
+
+        let capsule = ContinuityCapsule::from_messages(&messages, 3);
+        let prompt = capsule.to_prompt();
+
+        assert_eq!(
+            capsule.objective.as_deref(),
+            Some("Investigate why rain101 eth0 TX stalls")
+        );
+        assert!(prompt.contains("# Continuity Capsule"));
+        assert!(prompt.contains("Current objective"));
+        assert!(prompt.contains("Investigate why rain101 eth0 TX stalls"));
+        assert!(prompt.contains("Recent live tail"));
+        assert!(prompt.contains("The likely issue is reset ordering."));
+        assert!(prompt.contains("Tool results that matter"));
+        assert!(prompt.contains("bash"));
+        assert!(prompt.contains("found reset mismatch"));
+    }
+
+    #[test]
+    fn capsule_prompt_excludes_provider_native_tool_protocol() {
+        let messages = vec![assistant_with_tool(), tool_result()];
+        let prompt = ContinuityCapsule::from_messages(&messages, 4).to_prompt();
+
+        assert!(!prompt.contains("toolu_123"));
+        assert!(!prompt.contains("thought_signature"));
+        assert!(!prompt.contains("provider-native-signature"));
+        assert!(!prompt.contains("ToolUse"));
+        assert!(prompt.contains("bash"));
+        assert!(prompt.contains("cat huge.log"));
+    }
+}
