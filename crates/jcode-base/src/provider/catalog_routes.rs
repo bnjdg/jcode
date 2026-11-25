@@ -15,6 +15,37 @@ use super::{
     standard_openrouter_profile_configured,
 };
 
+/// Detail phrases a route carries when it is unavailable purely because the
+/// backing credential or provider is not configured (as opposed to a
+/// logged-in-but-limited route, e.g. quota exhausted or a plan restriction).
+///
+/// The model picker uses [`route_unavailable_for_missing_credential`] to hide
+/// providers the user has not authenticated, instead of listing greyed models
+/// they cannot select. Keep these in sync with the literals the `append_*`
+/// builders below emit for the unconfigured case.
+pub const CLAUDE_MISSING_OAUTH_DETAIL: &str = "no Claude login";
+pub const CLAUDE_MISSING_API_KEY_DETAIL: &str = "no API key";
+pub const OPENAI_MISSING_CREDENTIAL_DETAIL: &str = "no credentials";
+pub const OPENAI_MISSING_API_KEY_DETAIL: &str = "requires OPENAI_API_KEY";
+pub const OPENROUTER_MISSING_KEY_DETAIL: &str = "OPENROUTER_API_KEY not set";
+
+const MISSING_CREDENTIAL_DETAILS: &[&str] = &[
+    CLAUDE_MISSING_OAUTH_DETAIL,
+    CLAUDE_MISSING_API_KEY_DETAIL,
+    OPENAI_MISSING_CREDENTIAL_DETAIL,
+    OPENAI_MISSING_API_KEY_DETAIL,
+    OPENROUTER_MISSING_KEY_DETAIL,
+];
+
+/// Whether a route is unavailable only because its credential/provider is not
+/// configured. Available routes always return `false`.
+pub fn route_unavailable_for_missing_credential(route: &ModelRoute) -> bool {
+    !route.available
+        && MISSING_CREDENTIAL_DETAILS
+            .iter()
+            .any(|phrase| route.detail == *phrase)
+}
+
 /// Build the fast local route snapshot used by the TUI model picker while the
 /// full provider catalog is hydrating.
 ///
@@ -352,9 +383,9 @@ pub fn append_simplified_anthropic_model_routes(
             (
                 false,
                 if oauth {
-                    "no Claude login"
+                    CLAUDE_MISSING_OAUTH_DETAIL
                 } else {
-                    "no API key"
+                    CLAUDE_MISSING_API_KEY_DETAIL
                 }
                 .to_string(),
             )
@@ -426,7 +457,7 @@ pub(super) fn multiprovider_model_routes(provider: &MultiProvider) -> Vec<ModelR
             provider: "—".to_string(),
             api_method: "openrouter".to_string(),
             available: false,
-            detail: "OPENROUTER_API_KEY not set".to_string(),
+            detail: OPENROUTER_MISSING_KEY_DETAIL.to_string(),
             usage: None,
             cheapness: None,
         });
@@ -509,9 +540,9 @@ pub(super) fn append_anthropic_routes(
                 (
                     false,
                     if oauth {
-                        "no Claude login"
+                        CLAUDE_MISSING_OAUTH_DETAIL
                     } else {
-                        "no API key"
+                        CLAUDE_MISSING_API_KEY_DETAIL
                     }
                     .to_string(),
                 )
@@ -580,7 +611,7 @@ fn append_openai_routes(
 
     let route_availability = |scope: &str, model: &str| -> (bool, String) {
         if !has_runtime {
-            return (false, "no credentials".to_string());
+            return (false, OPENAI_MISSING_CREDENTIAL_DETAIL.to_string());
         }
         let availability = model_availability_for_scope(scope, model);
         match availability.state {
@@ -616,7 +647,7 @@ fn append_openai_routes(
                 routes.push(build_openai_api_key_route(
                     &model,
                     false,
-                    "requires OPENAI_API_KEY",
+                    OPENAI_MISSING_API_KEY_DETAIL,
                 ));
             }
             continue;

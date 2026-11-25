@@ -1498,6 +1498,37 @@ impl App {
         if !is_remote {
             crate::model_usage::enrich_routes(&mut routes);
         }
+        // Hide providers the user has not authenticated: drop routes that are
+        // unavailable solely because their credential/provider is unconfigured
+        // ("no API key", "no Claude login", ...). The active route is always
+        // kept so the current selection never disappears, and if the filter
+        // would empty the picker we keep the original list as a safety net.
+        {
+            let route_is_current = |route: &crate::provider::ModelRoute| {
+                route.model == current_model
+                    && crate::provider::model_route_provider_labels_match(
+                        &route.provider,
+                        &current_provider,
+                    )
+                    && current_api_method.as_deref().is_none_or(|api_method| {
+                        crate::provider::ModelRouteApiMethod::parse(&route.api_method)
+                            == crate::provider::ModelRouteApiMethod::parse(api_method)
+                            && jcode_provider_core::oauth_account_label(&route.api_method)
+                                == jcode_provider_core::oauth_account_label(api_method)
+                    })
+            };
+            let authenticated: Vec<crate::provider::ModelRoute> = routes
+                .iter()
+                .filter(|route| {
+                    route_is_current(route)
+                        || !crate::provider::route_unavailable_for_missing_credential(route)
+                })
+                .cloned()
+                .collect();
+            if !authenticated.is_empty() {
+                routes = authenticated;
+            }
+        }
         let shared_usage: HashMap<_, _> = routes
             .iter()
             .filter_map(|route| {
