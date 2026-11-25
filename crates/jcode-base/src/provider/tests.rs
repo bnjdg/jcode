@@ -1,6 +1,7 @@
 mod catalog_discovery;
 use super::*;
 mod catalog_memo;
+mod openrouter_selection;
 mod saved_account_selection;
 mod session_binding;
 mod startup_pool;
@@ -14,6 +15,8 @@ fn with_clean_provider_test_env<T>(f: impl FnOnce() -> T) -> T {
     // and per-test overrides can re-register a different stub.
     register_test_external_runtimes();
     let temp = tempfile::tempdir().expect("tempdir");
+    jcode_core::fs::set_directory_permissions_owner_only(temp.path())
+        .expect("secure temporary provider test home");
     let prev_home = std::env::var_os("JCODE_HOME");
     let prev_subscription =
         std::env::var_os(crate::subscription_catalog::JCODE_SUBSCRIPTION_ACTIVE_ENV);

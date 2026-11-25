@@ -4,6 +4,133 @@ struct AccountRoutingStreamProvider {
     failures: HashMap<String, String>,
 }
 
+#[derive(Clone)]
+struct CompatibleCooldownTestProvider {
+    profile: Option<&'static str>,
+    model: Arc<RwLock<String>>,
+    attempts: Arc<Mutex<Vec<String>>>,
+}
+
+#[async_trait::async_trait]
+impl Provider for CompatibleCooldownTestProvider {
+    async fn complete(
+        &self,
+        _messages: &[Message],
+        _tools: &[ToolDefinition],
+        _system: &str,
+        _resume_session_id: Option<&str>,
+    ) -> Result<EventStream> {
+        let identity = self.profile.unwrap_or("openrouter");
+        self.attempts.lock().unwrap().push(identity.to_string());
+        if self.profile == Some("zai") {
+            anyhow::bail!("Z.AI 429 Too Many Requests");
+        }
+        Ok(Box::pin(futures::stream::empty()))
+    }
+    fn name(&self) -> &str {
+        "OpenRouter"
+    }
+    fn model(&self) -> String {
+        self.model.read().unwrap().clone()
+    }
+    fn set_model(&self, model: &str) -> Result<()> {
+        *self.model.write().unwrap() = model.to_string();
+        Ok(())
+    }
+    fn supports_provider_routing_features(&self) -> bool {
+        self.profile.is_none()
+    }
+    fn direct_openai_compatible_route_parts(&self) -> Option<(String, String, String)> {
+        self.profile.map(|id| {
+            (
+                id.to_string(),
+                format!("openai-compatible:{id}"),
+                String::new(),
+            )
+        })
+    }
+    fn fork(&self) -> Arc<dyn Provider> {
+        Arc::new(self.clone())
+    }
+}
+
+#[test]
+fn compatible_cooldowns_do_not_follow_picker_switch_to_openrouter() {
+    with_clean_provider_test_env(|| {
+        enter_test_runtime().block_on(async {
+            for split in [false, true] {
+                clear_provider_unavailable_for_account("openrouter");
+                clear_provider_unavailable_for_account("zai");
+                let attempts = Arc::new(Mutex::new(Vec::new()));
+                let mock = |profile| -> Arc<dyn Provider> {
+                    Arc::new(CompatibleCooldownTestProvider {
+                        profile,
+                        model: Arc::new(RwLock::new("glm-5.3-flash".into())),
+                        attempts: Arc::clone(&attempts),
+                    })
+                };
+                let provider = MultiProvider {
+                    anthropic: RwLock::new(None),
+                    openai: RwLock::new(None),
+                    copilot_api: RwLock::new(None),
+                    antigravity: RwLock::new(None),
+                    gemini: RwLock::new(None),
+                    cursor: RwLock::new(None),
+                    bedrock: RwLock::new(None),
+                    openrouter: RwLock::new(Some(mock(None))),
+                    openai_compatible_profiles: RwLock::new(HashMap::from([(
+                        "zai".into(),
+                        mock(Some("zai")),
+                    )])),
+                    active_openai_compatible_profile: RwLock::new(Some("zai".into())),
+                    session_id: RwLock::new(None),
+                    active: RwLock::new(ActiveProvider::OpenRouter),
+                    startup_notices: RwLock::new(Vec::new()),
+                    initial_provider: None,
+                    catalog_scope: next_catalog_scope(),
+                    routes_memo: Mutex::new(None),
+                    post_auth_refreshes_pending: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+                };
+                let result = if split {
+                    provider
+                        .complete_split(&[], &[], "static", "dynamic", None)
+                        .await
+                } else {
+                    provider.complete(&[], &[], "system", None).await
+                };
+                assert!(result.is_err(), "Z.AI should fail with a 429");
+                let selection = RouteSelection {
+                    model: "openrouter/free".into(),
+                    runtime_key: RuntimeKey::OpenAiCompatible {
+                        profile_id: Some("openrouter".into()),
+                    },
+                    api_method: "openai-compatible:openrouter".into(),
+                    provider_label: "OpenRouter".into(),
+                    detail: String::new(),
+                };
+                provider.set_route_selection(&selection).unwrap();
+                let result = if split {
+                    provider
+                        .complete_split(&[], &[], "static", "dynamic", None)
+                        .await
+                } else {
+                    provider.complete(&[], &[], "system", None).await
+                };
+                assert!(
+                    result.is_ok(),
+                    "OpenRouter must not inherit the Z.AI cooldown: {:?}",
+                    result.err()
+                );
+                assert_eq!(*attempts.lock().unwrap(), ["zai", "openrouter"]);
+                assert!(provider_unavailability_detail_for_account("zai").is_some());
+                assert!(provider_unavailability_detail_for_account("openrouter").is_none());
+                clear_provider_unavailable_for_account("zai");
+                clear_provider_unavailable_for_account("openrouter");
+            }
+        });
+    });
+}
+
 #[async_trait::async_trait]
 impl Provider for AccountRoutingStreamProvider {
     async fn complete(
@@ -707,12 +834,14 @@ fn auto_initial_anthropic_account_skips_weekly_quota_without_cooldown() {
         *provider.anthropic.write().unwrap() = Some(original.clone());
         let _quota_cleanup = RemoteQuotaCleanup;
         crate::usage::set_remote_account_usage(
-            vec![serde_json::from_value(serde_json::json!({
-                "label": "claude-otter", "exhausted": false,
-                "five_hour_ratio": 0.1, "seven_day_ratio": 1.0,
-                "resets_at": "2999-01-01T00:00:00Z"
-            }))
-            .unwrap()],
+            vec![
+                serde_json::from_value(serde_json::json!({
+                    "label": "claude-otter", "exhausted": false,
+                    "five_hour_ratio": 0.1, "seven_day_ratio": 1.0,
+                    "resets_at": "2999-01-01T00:00:00Z"
+                }))
+                .unwrap(),
+            ],
             vec![],
         );
         provider
@@ -768,7 +897,8 @@ fn auto_initial_quota_routing_preserves_pins_disabled_failover_and_pool_boundari
                 pool.members.retain(|member| {
                     !matches!(member.as_str(), "openai:openai-fox" | "openai:openai-panda")
                 });
-                pool.excluded.extend(["openai:openai-fox".into(), "openai:openai-panda".into()]);
+                pool.excluded
+                    .extend(["openai:openai-fox".into(), "openai:openai-panda".into()]);
             }
             pool.save().unwrap();
             provider

@@ -127,10 +127,14 @@ impl MultiProvider {
         let source_key = match from {
             ActiveProvider::OpenAI if from_label.is_none() => "openai-api".to_owned(),
             ActiveProvider::Claude if from_label.is_none() => "anthropic-api".to_owned(),
+            ActiveProvider::OpenRouter => self.provider_runtime_cooldown_key(from),
             _ => crate::auth::account_pool::account_key(from_provider, from_label.as_deref()),
         };
         let pool = crate::auth::account_pool::AccountPool::load();
-        let source_default = !source_key.ends_with("-api");
+        let source_is_api_key = source_key.ends_with("-api")
+            || (from == ActiveProvider::OpenRouter && source_key != "jcode");
+        let source_default =
+            crate::auth::account_pool::default_member(&source_key, source_is_api_key);
         if pool.excluded.contains(&source_key) || !pool.is_member(&source_key, source_default) {
             return None;
         }

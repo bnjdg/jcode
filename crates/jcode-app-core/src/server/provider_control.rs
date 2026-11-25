@@ -332,9 +332,14 @@ pub(super) fn automatic_failover_source_is_pool_member(agent: &Agent) -> bool {
             "openai-api".to_string()
         }
         ("claude" | "openai", _) => return false,
+        ("openrouter", _) => provider
+            .direct_openai_compatible_route_parts()
+            .and_then(|(_, method, _)| jcode_provider_core::route_pool_key(&method))
+            .unwrap_or_else(|| name.to_string()),
         _ => name.to_string(),
     };
-    let api_key = key.ends_with("-api")
+    let api_key = (name == "openrouter" && key != "jcode")
+        || key.ends_with("-api")
         || provider.active_resolved_credential()
             == Some(jcode_provider_core::ResolvedCredential::ApiKey)
         || crate::provider_catalog::login_providers()

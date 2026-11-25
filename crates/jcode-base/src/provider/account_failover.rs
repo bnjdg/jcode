@@ -27,13 +27,23 @@ impl super::MultiProvider {
         }
     }
 
-    pub(super) fn provider_runtime_cooldown_key(&self, provider: ActiveProvider) -> &'static str {
+    pub(super) fn provider_runtime_cooldown_key(&self, provider: ActiveProvider) -> String {
         match provider {
-            ActiveProvider::OpenAI if !self.provider_uses_oauth_accounts(provider) => "openai-api",
-            ActiveProvider::Claude if !self.provider_uses_oauth_accounts(provider) => {
-                "anthropic-api"
+            ActiveProvider::OpenAI if !self.provider_uses_oauth_accounts(provider) => {
+                "openai-api".to_string()
             }
-            _ => Self::provider_key(provider),
+            ActiveProvider::Claude if !self.provider_uses_oauth_accounts(provider) => {
+                "anthropic-api".to_string()
+            }
+            // Compatible profiles share an execution slot, not credentials or
+            // endpoint quotas. The profile ID also matches pool route keys.
+            ActiveProvider::OpenRouter => self
+                .active_openrouter_execution_provider()
+                .and_then(|runtime| runtime.direct_openai_compatible_route_parts())
+                .and_then(|(_, method, _)| jcode_provider_core::route_pool_key(&method))
+                .filter(|id| !id.is_empty())
+                .unwrap_or_else(|| "openrouter".to_string()),
+            _ => Self::provider_key(provider).to_string(),
         }
     }
 }

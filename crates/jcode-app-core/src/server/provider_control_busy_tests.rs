@@ -351,6 +351,64 @@ async fn automatic_failover_source_respects_current_api_pool_membership() {
 }
 
 #[tokio::test]
+async fn automatic_failover_source_uses_compatible_profile_not_openrouter() {
+    let _guard = crate::storage::lock_test_env();
+    let _runtime = IsolatedRuntimeDir::new();
+    let home = tempfile::tempdir().unwrap();
+    struct RestoreHome(Option<std::ffi::OsString>);
+    impl Drop for RestoreHome {
+        fn drop(&mut self) {
+            match &self.0 {
+                Some(home) => crate::env::set_var("JCODE_HOME", home),
+                None => crate::env::remove_var("JCODE_HOME"),
+            }
+        }
+    }
+    let _restore = RestoreHome(std::env::var_os("JCODE_HOME"));
+    crate::env::set_var("JCODE_HOME", home.path());
+    struct CompatibleSource;
+    #[async_trait]
+    impl Provider for CompatibleSource {
+        async fn complete(
+            &self,
+            _: &[Message],
+            _: &[ToolDefinition],
+            _: &str,
+            _: Option<&str>,
+        ) -> anyhow::Result<EventStream> {
+            panic!("must not send")
+        }
+        fn name(&self) -> &str {
+            "OpenRouter"
+        }
+        fn direct_openai_compatible_route_parts(&self) -> Option<(String, String, String)> {
+            Some(("Z.AI".into(), "openai-compatible:zai".into(), String::new()))
+        }
+        fn fork(&self) -> Arc<dyn Provider> {
+            Arc::new(Self)
+        }
+    }
+    let agent = Agent::new(Arc::new(CompatibleSource), crate::tool::Registry::empty());
+    assert!(
+        !automatic_failover_source_is_pool_member(&agent),
+        "API keys must default to manual"
+    );
+    let mut pool = crate::auth::account_pool::AccountPool::default();
+    pool.members.push("openrouter".into());
+    pool.save().unwrap();
+    assert!(
+        !automatic_failover_source_is_pool_member(&agent),
+        "OpenRouter membership must not enroll Z.AI"
+    );
+    pool.members.push("zai".into());
+    pool.save().unwrap();
+    assert!(automatic_failover_source_is_pool_member(&agent));
+    pool.excluded.push("zai".into());
+    pool.save().unwrap();
+    assert!(!automatic_failover_source_is_pool_member(&agent));
+}
+
+#[tokio::test]
 async fn set_model_does_not_wait_for_busy_agent_lock() {
     let _guard = crate::storage::lock_test_env();
     let _runtime = IsolatedRuntimeDir::new();

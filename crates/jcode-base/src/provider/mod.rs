@@ -649,7 +649,7 @@ impl MultiProvider {
                 continue;
             }
 
-            let cached_unavailability = provider_unavailability_detail_for_account(key);
+            let cached_unavailability = provider_unavailability_detail_for_account(&key);
             if let Some(reason) = cached_unavailability
                 .clone()
                 .or_else(|| self.provider_precheck_unavailable_reason(candidate))
@@ -669,7 +669,7 @@ impl MultiProvider {
                 }
                 notes.push(note);
                 if cached_unavailability.is_none() {
-                    record_provider_unavailable_for_account(key, &reason);
+                    record_provider_unavailable_for_account(&key, &reason);
                 }
                 if candidate == active
                     && let Some(stream) = self
@@ -690,7 +690,11 @@ impl MultiProvider {
 
             match attempt {
                 Ok(stream) => {
-                    models::clear_provider_unavailability_after_request(key, None, attempt_started);
+                    models::clear_provider_unavailability_after_request(
+                        &key,
+                        None,
+                        attempt_started,
+                    );
                     self.record_provider_activity(candidate);
                     if candidate != active {
                         self.set_active_provider(candidate);
@@ -734,7 +738,7 @@ impl MultiProvider {
                     notes.push(format!("{}: {}", label, display_summary));
                     if decision.should_failover() {
                         if decision.should_mark_provider_unavailable() {
-                            record_provider_unavailable_for_account(key, &summary);
+                            record_provider_unavailable_for_account(&key, &summary);
                         }
                         if candidate == active
                             && decision.should_mark_provider_unavailable()
@@ -1692,6 +1696,13 @@ impl Default for MultiProvider {
 
 #[async_trait]
 impl Provider for MultiProvider {
+    fn direct_openai_compatible_route_parts(&self) -> Option<(String, String, String)> {
+        if self.active_provider() != ActiveProvider::OpenRouter {
+            return None;
+        }
+        self.active_openrouter_execution_provider()?
+            .direct_openai_compatible_route_parts()
+    }
     fn set_session_id(&self, session_id: &str) {
         *self
             .session_id
@@ -2223,6 +2234,29 @@ impl Provider for MultiProvider {
         // back into their legacy string specs.
         if selection.runtime_key == RuntimeKey::JcodeSubscription {
             return self.set_model_on_jcode_subscription(&selection.model);
+        }
+
+        // A structured OpenRouter route is explicit. Do not send its bare
+        // model through the active compatible profile's model ownership path.
+        if selection.runtime_key == RuntimeKey::OpenRouter {
+            let existing = self
+                .openrouter_provider()
+                .filter(|provider| provider.supports_provider_routing_features());
+            let install = existing.is_none();
+            let runtime = match existing {
+                Some(runtime) => runtime,
+                None => external::instantiate_openrouter_runtime(
+                    external::OpenRouterRuntimeSpec::OpenRouterApiKey,
+                )?,
+            };
+            runtime.set_model(&selection.routed_model_spec())?;
+            if install {
+                *self.openrouter.write().unwrap_or_else(|p| p.into_inner()) = Some(runtime);
+            }
+            self.clear_active_openai_compatible_profile();
+            self.set_active_provider(ActiveProvider::OpenRouter);
+            self.invalidate_routes_memo();
+            return Ok(());
         }
 
         // Routing-prefix policy lives once in RouteSelection::routed_model_spec
