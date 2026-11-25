@@ -381,17 +381,17 @@ fn model_picker_method_display_uses_user_friendly_labels() {
 }
 
 #[test]
-fn oauth_row_displays_email_instead_of_account_label() {
+fn oauth_row_displays_account_label_before_email() {
     let mut picker = sample_picker();
     let route = &mut picker.entries[0].options[0];
     route.api_method = "openai-oauth@work".into();
     route.detail = "account work · full.person@example.com · expired".into();
     assert_eq!(
         route_method_display(route),
-        "oauth · full.person@example.com"
+        "work · full.person@example.com"
     );
     route.detail = "account work · quota reached, contact support@example.com".into();
-    assert_eq!(route_method_display(route), "oauth · work");
+    assert_eq!(route_method_display(route), "work · oauth");
     route.detail = "[global] account work · full.person@example.com".into();
     assert!(route_method_display(route).contains("full.person@example.com"));
     route.api_method = "openai-api-key".into();
@@ -412,13 +412,15 @@ fn oauth_email_is_visible_in_unselected_suggestion_rows_and_width_scan() {
             .iter()
             .any(|line| line.to_string().contains("full.person@example.com"))
     );
+    assert!(lines.iter().any(|line| line.to_string().contains("personal · full.person@example.com")));
     let wide = picker_render_width(&picker, 160);
-    assert!(wide >= display_width("oauth · full.person@example.com") + 16);
+    assert!(wide >= display_width("personal · full.person@example.com") + 16);
     for width in [24, 40, 60, 80, 160] {
         assert!(picker_render_width(&picker, width) <= width);
     }
-    let shortened = truncate_display("oauth · full.person@example.com", 24);
+    let shortened = truncate_display("personal · full.person@example.com", 24);
     assert!(shortened.ends_with('…'));
+    assert!(shortened.starts_with("personal"));
     assert!(display_width(&shortened) <= 24);
 }
 

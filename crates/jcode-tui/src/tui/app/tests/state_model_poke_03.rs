@@ -789,10 +789,7 @@ fn test_tui_cerebras_paste_key_lifecycle_has_no_degraded_success_messages() {
         .content
         .clone();
     assert!(prompt.contains("Cerebras API Key"), "{prompt}");
-    assert!(
-        prompt.contains("Default model: gpt-oss-120b"),
-        "{prompt}"
-    );
+    assert!(prompt.contains("Default model: gpt-oss-120b"), "{prompt}");
     assert!(prompt.contains("Paste your API key below"), "{prompt}");
 
     let pending = app
@@ -1230,6 +1227,192 @@ fn test_model_picker_opens_simplified_state_before_async_routes_complete() {
         .expect("hydrated picker should still be open");
     assert!(picker.entries.len() >= 2);
     assert_eq!(app.status_notice(), Some("Model list updated".to_string()));
+}
+
+#[test]
+fn test_model_picker_refresh_preserves_cross_provider_selection_after_claude_import() {
+    let mut app = create_test_app();
+    app.is_remote = true;
+    let route = |model: &str, provider: &str, method: &str| crate::provider::ModelRoute {
+        model: model.into(),
+        provider: provider.into(),
+        api_method: method.into(),
+        available: true,
+        detail: String::new(),
+        usage: None,
+        cheapness: None,
+    };
+    let selected_model = "future-other-model";
+    let other = route(selected_model, "Chutes", "openai-compatible:chutes");
+    app.remote_model_options = vec![other.clone()];
+    app.remote_available_entries = vec![selected_model.into()];
+    app.open_model_picker();
+    assert_eq!(app.inline_interactive_state.as_ref().unwrap().selected, 0);
+
+    // The imported account adds a row ahead of the existing selection when
+    // the catalog refreshes, while the user still has the picker open.
+    app.remote_model_options = vec![
+        route("claude-future-9", "Anthropic", "claude-oauth@claude-otter"),
+        other,
+    ];
+    app.recent_authenticated_provider = Some(("Anthropic".into(), Instant::now()));
+    app.invalidate_model_picker_cache();
+    app.open_model_picker();
+
+    let picker = app.inline_interactive_state.as_ref().expect("picker");
+    let entry = &picker.entries[picker.filtered[picker.selected]];
+    assert_eq!(entry.name, selected_model);
+    assert_eq!(
+        entry.active_option().unwrap().api_method,
+        "openai-compatible:chutes"
+    );
+    app.handle_key(KeyCode::Enter, KeyModifiers::empty())
+        .unwrap();
+    let selection = app
+        .pending_route_selection
+        .as_ref()
+        .expect("selected route");
+    assert_eq!(selection.model, selected_model);
+    assert_eq!(selection.api_method, "openai-compatible:chutes");
+}
+
+#[test]
+fn test_model_picker_refresh_keeps_exact_effort_and_provider_with_filtered_rows() {
+    let mut app = create_test_app();
+    app.is_remote = true;
+    let model = "gpt-5.5";
+    let route = |provider: &str, method: &str| crate::provider::ModelRoute {
+        model: model.into(),
+        provider: provider.into(),
+        api_method: method.into(),
+        available: true,
+        detail: String::new(),
+        usage: None,
+        cheapness: None,
+    };
+    let openai = route("OpenAI", "openai-oauth");
+    let other = route("OpenRouter", "openrouter");
+    app.remote_available_entries = vec![model.into()];
+    app.remote_model_options = vec![openai.clone(), other.clone()];
+    app.open_model_picker();
+    let picker = app.inline_interactive_state.as_mut().unwrap();
+    picker.filter = model.into();
+    App::apply_inline_interactive_filter(picker);
+    picker.selected = picker
+        .filtered
+        .iter()
+        .position(|&index| {
+            let entry = &picker.entries[index];
+            entry.effort.as_deref() == Some("high")
+                && entry
+                    .active_option()
+                    .is_some_and(|option| option.api_method == "openrouter")
+        })
+        .expect("OpenRouter high effort row");
+    app.remote_model_options = vec![other, openai];
+    app.invalidate_model_picker_cache();
+    app.open_model_picker();
+    let picker = app.inline_interactive_state.as_ref().unwrap();
+    assert_eq!(picker.filter, model);
+    let entry = &picker.entries[picker.filtered[picker.selected]];
+    assert_eq!(entry.effort.as_deref(), Some("high"));
+    assert_eq!(entry.active_option().unwrap().api_method, "openrouter");
+    app.handle_key(KeyCode::Enter, KeyModifiers::empty())
+        .unwrap();
+    assert_eq!(
+        app.pending_route_selection.as_ref().unwrap().api_method,
+        "openrouter"
+    );
+    assert_eq!(app.pending_reasoning_effort.as_deref(), Some("high"));
+}
+
+#[test]
+fn test_model_picker_refresh_preserves_selected_option_when_routes_split_into_rows() {
+    let mut app = create_test_app();
+    app.is_remote = true;
+    let route = |provider: &str, method: &str| crate::provider::ModelRoute {
+        model: "future-other-model".into(),
+        provider: provider.into(),
+        api_method: method.into(),
+        available: true,
+        detail: String::new(),
+        usage: None,
+        cheapness: None,
+    };
+    let first = route("Anthropic", "claude-oauth@claude-otter");
+    let second = route("Chutes", "openai-compatible:chutes");
+    app.remote_available_entries = vec!["future-other-model".into()];
+    app.remote_model_options = vec![first.clone(), second.clone()];
+    app.open_model_picker();
+    let picker = app.inline_interactive_state.as_mut().unwrap();
+    let selected_index = picker
+        .filtered
+        .iter()
+        .position(|&index| {
+            picker.entries[index].active_option().unwrap().api_method == first.api_method
+        })
+        .unwrap();
+    let other_option = picker
+        .entries
+        .iter()
+        .find_map(|entry| {
+            entry
+                .active_option()
+                .filter(|option| option.api_method == second.api_method)
+                .cloned()
+        })
+        .unwrap();
+    picker.selected = selected_index;
+    let entry = &mut picker.entries[picker.filtered[picker.selected]];
+    entry.options.push(other_option);
+    entry.selected_option = 1;
+    picker.column = 1;
+    app.invalidate_model_picker_cache();
+    app.open_model_picker();
+    let picker = app.inline_interactive_state.as_ref().unwrap();
+    let entry = &picker.entries[picker.filtered[picker.selected]];
+    assert_eq!(entry.active_option().unwrap().api_method, second.api_method);
+    // Three-column pickers confirm the route before final submission.
+    if picker.column == 1 {
+        app.handle_key(KeyCode::Enter, KeyModifiers::empty())
+            .unwrap();
+    }
+    app.handle_key(KeyCode::Enter, KeyModifiers::empty())
+        .unwrap();
+    assert_eq!(
+        app.pending_route_selection.as_ref().unwrap().api_method,
+        second.api_method
+    );
+}
+
+#[test]
+fn test_model_picker_refresh_disables_removed_route_instead_of_switching_provider() {
+    let mut app = create_test_app();
+    app.is_remote = true;
+    let route = |provider: &str, method: &str| crate::provider::ModelRoute {
+        model: "future-other-model".into(),
+        provider: provider.into(),
+        api_method: method.into(),
+        available: true,
+        detail: String::new(),
+        usage: None,
+        cheapness: None,
+    };
+    app.remote_available_entries = vec!["future-other-model".into()];
+    app.remote_model_options = vec![route("Chutes", "openai-compatible:chutes")];
+    app.open_model_picker();
+    app.remote_model_options = vec![route("Anthropic", "claude-oauth@claude-otter")];
+    app.invalidate_model_picker_cache();
+    app.open_model_picker();
+    let picker = app.inline_interactive_state.as_ref().unwrap();
+    let option = picker.entries[picker.filtered[picker.selected]]
+        .active_option()
+        .unwrap();
+    assert_eq!(option.api_method, "openai-compatible:chutes");
+    assert!(!option.available);
+    app.handle_key(KeyCode::Enter, KeyModifiers::empty())
+        .unwrap();
+    assert!(app.pending_route_selection.is_none());
 }
 
 #[test]
@@ -2172,16 +2355,16 @@ fn test_login_preview_enter_after_navigation_starts_selected_login() {
     // Navigate deliberately to the offline API-key flow by semantic action,
     // rather than assuming a fixed number of saved-account/add-account rows.
     let picker = app.inline_interactive_state.as_ref().unwrap();
-        let target = picker
-            .filtered
-            .iter()
-            .position(|&index| {
-                matches!(
-                    &picker.entries[index].action,
-                    crate::tui::PickerAction::AutoApiKey
-                )
-            })
-            .expect("Paste an API key login should be listed in starter view");
+    let target = picker
+        .filtered
+        .iter()
+        .position(|&index| {
+            matches!(
+                &picker.entries[index].action,
+                crate::tui::PickerAction::AutoApiKey
+            )
+        })
+        .expect("Paste an API key login should be listed in starter view");
     for _ in 0..target {
         app.handle_key(KeyCode::Down, KeyModifiers::empty())
             .unwrap();
@@ -2262,7 +2445,10 @@ fn test_login_picker_starts_collapsed_with_more_providers_and_expands_on_enter()
         "GitHub Copilot should be collapsed under More providers"
     );
     assert!(
-        !picker.filtered.iter().any(|&i| picker.entries[i].name == "Z.AI"),
+        !picker
+            .filtered
+            .iter()
+            .any(|&i| picker.entries[i].name == "Z.AI"),
         "non-starter unconfigured provider should be collapsed by default"
     );
 
@@ -2313,10 +2499,10 @@ fn test_login_picker_starts_collapsed_with_more_providers_and_expands_on_enter()
         "expanded login picker should reveal hidden providers like Z.AI"
     );
     assert!(
-        !picker.entries.iter().any(|e| matches!(
-            e.action,
-            crate::tui::PickerAction::ExpandLoginProviders
-        )),
+        !picker
+            .entries
+            .iter()
+            .any(|e| matches!(e.action, crate::tui::PickerAction::ExpandLoginProviders)),
         "ExpandLoginProviders row should be removed once expanded"
     );
 }

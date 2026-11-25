@@ -1932,6 +1932,11 @@ impl App {
                     picker.filter.clone(),
                     picker.selected,
                     picker.column,
+                    picker
+                        .filtered
+                        .get(picker.selected)
+                        .and_then(|&index| picker.entries.get(index))
+                        .cloned(),
                     picker.entries.iter().any(|entry| {
                         matches!(entry.action, PickerAction::SubagentModelChoice { .. })
                     }),
@@ -1967,7 +1972,8 @@ impl App {
             preview: false,
         });
 
-        if let Some((preview, filter, selected, column, subagent_model)) = previous_picker
+        if let Some((preview, filter, selected, column, selected_entry, subagent_model)) =
+            previous_picker
             && let Some(ref mut picker) = self.inline_interactive_state
         {
             if subagent_model {
@@ -1980,7 +1986,56 @@ impl App {
             picker.filter = filter;
             picker.selected = selected.min(picker.filtered.len().saturating_sub(1));
             picker.column = column.min(picker.max_navigable_column());
+            // A refresh can insert, remove or reorder rows, including multiple
+            // provider routes for the same model and effort. Restore identity,
+            // not its old visual index, before accepting another keypress.
+            let selection = selected_entry.and_then(|entry| {
+                let route = entry.active_option()?.clone();
+                if placeholder_routes::is_placeholder_route_method(&route.api_method) {
+                    return None;
+                }
+                let found = picker
+                    .entries
+                    .iter_mut()
+                    .enumerate()
+                    .find_map(|(index, candidate)| {
+                        if candidate.name != entry.name || candidate.effort != entry.effort {
+                            return None;
+                        }
+                        let option = candidate.options.iter().position(|option| {
+                            option.provider == route.provider
+                                && option.api_method == route.api_method
+                        })?;
+                        candidate.selected_option = option;
+                        Some(index)
+                    });
+                Some(found.unwrap_or_else(|| {
+                    // Keep the vanished choice visible but disabled rather than
+                    // silently making Enter select another provider.
+                    let mut missing = entry;
+                    let mut option = route;
+                    option.available = false;
+                    option.detail = "Route no longer available after model list update".into();
+                    missing.options = vec![option];
+                    missing.selected_option = 0;
+                    picker.entries.push(missing);
+                    picker.entries.len() - 1
+                }))
+            });
             Self::apply_inline_interactive_filter(picker);
+            if let Some(index) = selection {
+                let position = picker
+                    .filtered
+                    .iter()
+                    .position(|&i| i == index)
+                    .unwrap_or_else(|| {
+                        // Changed route details must not silently replace the
+                        // highlighted selection when the filter no longer matches.
+                        picker.filtered.push(index);
+                        picker.filtered.len() - 1
+                    });
+                picker.selected = position;
+            }
         }
 
         if let Some((input, cursor_pos)) = saved_input {

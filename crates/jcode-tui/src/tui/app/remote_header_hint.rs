@@ -193,6 +193,16 @@ impl App {
         if bare_model(&expected) != bare_model(&facts.provider_model) {
             return;
         }
+        if let Some((expected_provider, _, _)) =
+            jcode_provider_core::selection::explicit_model_provider_prefix(expected.trim())
+            && facts
+                .provider_name
+                .as_deref()
+                .and_then(jcode_provider_core::parse_provider_hint)
+                != Some(expected_provider)
+        {
+            return;
+        }
         if facts.context_limit > 0 {
             self.set_context_limit_and_sync_budget(facts.context_limit as usize);
         }
@@ -266,6 +276,28 @@ mod tests {
             serde_json::from_str(r#"{"origin":"/s.sock","mcp_servers":[["gh",3]]}"#).unwrap();
         assert_eq!(hint.mcp_servers, vec![("gh".to_string(), 3)]);
         assert!(hint.session.is_none());
+    }
+
+    #[test]
+    fn startup_hint_does_not_reuse_anthropic_limits_for_openrouter_route() {
+        let mut app = App::new_for_remote(None);
+        app.session.model = Some("openrouter:claude-sonnet-4-6".into());
+        app.remote_provider_name = None;
+        app.remote_provider_model = None;
+        app.remote_resolved_credential = None;
+        app.remote_session_facts_provisional = false;
+
+        app.apply_session_facts_hint(SessionFactsHint {
+            provider_name: Some("Anthropic".into()),
+            provider_model: "claude-sonnet-4-6".into(),
+            context_limit: 200_000,
+            reasoning_effort: Some("high".into()),
+            resolved_credential: Some(jcode_provider_core::ResolvedCredential::Oauth),
+        });
+
+        assert!(!app.remote_session_facts_provisional);
+        assert_eq!(app.remote_provider_name, None);
+        assert_eq!(app.remote_resolved_credential, None);
     }
 
     #[test]

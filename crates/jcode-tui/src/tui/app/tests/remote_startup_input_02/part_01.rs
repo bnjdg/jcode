@@ -1,4 +1,41 @@
 #[test]
+fn test_model_picker_named_claude_accounts_filter_and_select_exact_route() {
+    let mut app = create_test_app();
+    app.is_remote = true;
+    let model = "claude-future-9-1";
+    app.remote_available_entries = vec![model.into()];
+    app.remote_model_options = ["claude-fox", "claude-otter"]
+        .into_iter()
+        .map(|label| crate::provider::ModelRoute {
+            model: model.into(),
+            provider: "Anthropic".into(),
+            api_method: format!("claude-oauth@{label}"),
+            available: true,
+            detail: format!("account {label} · test@example.com"),
+            usage: None,
+            cheapness: None,
+        })
+        .collect();
+    app.open_model_picker();
+    let picker = app.inline_interactive_state.as_mut().expect("picker");
+    for label in ["claude-fox", "claude-otter"] {
+        assert!(picker.entries.iter().any(|entry| entry.active_option().is_some_and(|route|
+            route.api_method == format!("claude-oauth@{label}"))));
+    }
+    picker.filter = "claude-otter".into();
+    App::apply_inline_interactive_filter(picker);
+    assert!(!picker.filtered.is_empty());
+    assert!(picker.filtered.iter().all(|&index| picker.entries[index].active_option()
+        .is_some_and(|route| route.api_method == "claude-oauth@claude-otter")));
+    picker.selected = 0;
+    app.handle_key(KeyCode::Enter, KeyModifiers::empty()).unwrap();
+    assert_eq!(app.pending_model_switch.as_deref(), Some("claude-oauth@claude-otter:claude-future-9-1"));
+    let selected = app.pending_route_selection.as_ref().expect("exact selected route");
+    assert_eq!(selected.account_label(), Some("claude-otter"));
+    assert_eq!(selected.model, model);
+}
+
+#[test]
 fn test_model_picker_cursor_models_have_cursor_route() {
     let mut app = create_test_app();
     configure_test_remote_models_with_cursor(&mut app);
