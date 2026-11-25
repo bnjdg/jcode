@@ -835,3 +835,140 @@ fn every_api_key_provider_accepts_api_key_flag_and_oauth_ones_do_not() {
         assert!(!target_accepts_api_key(provider.target), "{id}");
     }
 }
+
+#[tokio::test]
+async fn login_import_credentials_imports_file_and_dir_without_replacing_existing_account() {
+    let _guard = crate::storage::lock_test_env();
+    let temp = tempfile::TempDir::new().unwrap();
+    let jcode_home = temp.path().join("jcode_home");
+    std::fs::create_dir(&jcode_home).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&jcode_home, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let prev_home = std::env::var_os("JCODE_HOME");
+    crate::env::set_var("JCODE_HOME", &jcode_home);
+
+    // Pre-populate an existing Claude account so we verify import adds a new slot
+    // rather than replacing it implicitly.
+    auth::claude::upsert_account(auth::claude::AnthropicAccount {
+        label: "claude-otter".to_string(),
+        access: "existing_access_tok".to_string(),
+        refresh: "existing_refresh_tok".to_string(),
+        expires: 4_000_000_000_000,
+        email: None,
+        subscription_type: Some("max".to_string()),
+        scopes: vec![],
+    })
+    .unwrap();
+
+    // Import from an explicit credentials file.
+    let creds_file = temp.path().join("explicit-creds.json");
+    std::fs::write(
+        &creds_file,
+        serde_json::json!({
+            "claudeAiOauth": {
+                "accessToken": "imported_file_access_secret_1",
+                "refreshToken": "imported_file_refresh_secret_1",
+                "expiresAt": 4_100_000_000_000i64,
+                "subscriptionType": "pro",
+                "scopes": ["user:inference"]
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let claude_provider =
+        crate::provider_catalog::resolve_login_provider("claude").expect("claude provider");
+    run_login_provider(
+        claude_provider,
+        None,
+        LoginOptions {
+            no_validate: true,
+            import_credentials: Some(creds_file.clone()),
+            ..LoginOptions::default()
+        },
+    )
+    .await
+    .expect("import from explicit file should succeed");
+
+    // Import from a config directory containing `.credentials.json`.
+    let config_dir = temp.path().join("claude_config");
+    std::fs::create_dir_all(&config_dir).unwrap();
+    std::fs::write(
+        config_dir.join(".credentials.json"),
+        serde_json::json!({
+            "claudeAiOauth": {
+                "accessToken": "imported_dir_access_secret_2",
+                "refreshToken": "imported_dir_refresh_secret_2",
+                "expiresAt": 4_200_000_000_000i64,
+                "subscriptionType": "max"
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    run_login_provider(
+        claude_provider,
+        Some("work-import"),
+        LoginOptions {
+            no_validate: true,
+            import_credentials: Some(config_dir.clone()),
+            ..LoginOptions::default()
+        },
+    )
+    .await
+    .expect("import from config dir should succeed");
+
+    let accounts = auth::claude::list_accounts().unwrap();
+    assert_eq!(accounts.len(), 3);
+    assert!(
+        accounts
+            .iter()
+            .any(|a| a.label == "claude-otter" && a.access == "existing_access_tok")
+    );
+    assert!(
+        accounts
+            .iter()
+            .any(|a| a.access == "imported_file_access_secret_1")
+    );
+    assert!(
+        accounts
+            .iter()
+            .any(|a| a.label == "work-import" && a.access == "imported_dir_access_secret_2")
+    );
+
+    // Reject non-Claude providers and auto provider.
+    let err = run_login(
+        &ProviderChoice::Auto,
+        None,
+        LoginOptions {
+            no_validate: true,
+            import_credentials: Some(creds_file.clone()),
+            ..LoginOptions::default()
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(err.to_string().contains("claude"));
+
+    let openai_provider =
+        crate::provider_catalog::resolve_login_provider("openai").expect("openai provider");
+    let err = run_login_provider(
+        openai_provider,
+        None,
+        LoginOptions {
+            no_validate: true,
+            import_credentials: Some(creds_file),
+            ..LoginOptions::default()
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(err.to_string().contains("only supported for Claude"));
+
+    set_or_clear_env("JCODE_HOME", prev_home);
+}

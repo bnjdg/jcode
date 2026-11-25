@@ -47,6 +47,8 @@ pub struct LoginOptions {
     pub openai_compatible_default_model: Option<String>,
     /// Bedrock region for non-interactive setup.
     pub region: Option<String>,
+    /// Import existing Claude Code credentials from a file or config directory.
+    pub import_credentials: Option<PathBuf>,
 }
 
 impl LoginOptions {
@@ -59,6 +61,15 @@ impl LoginOptions {
             anyhow::ensure!(
                 !self.print_auth_url && !self.complete && !self.has_provided_input(),
                 "--cancel cannot be combined with login begin or completion flags."
+            );
+        }
+        if self.import_credentials.is_some() {
+            anyhow::ensure!(
+                !self.uses_scriptable_flow()?
+                    && !self.supplies_api_key()
+                    && self.openai_compatible_api_base.is_none()
+                    && self.region.is_none(),
+                "--import-credentials cannot be combined with OAuth flow or API key flags."
             );
         }
         Ok(())
@@ -238,6 +249,11 @@ pub async fn run_login(
 
     match choice {
         ProviderChoice::Auto => {
+            if options.import_credentials.is_some() {
+                anyhow::bail!(
+                    "--import-credentials requires the `claude` provider. Use `jcode login claude --import-credentials <path>`."
+                );
+            }
             if options.uses_scriptable_flow()? {
                 anyhow::bail!(
                     "Scriptable login flags require an explicit provider. Use `jcode login --provider <provider> ...`."
@@ -282,6 +298,30 @@ pub async fn run_login_provider(
     options.validate()?;
     if options.cancel {
         return cancel_scriptable_login(provider, &options);
+    }
+    if options.import_credentials.is_some() && provider.target != LoginProviderTarget::Claude {
+        anyhow::bail!(
+            "--import-credentials is only supported for Claude. Use `jcode login claude --import-credentials <path>`."
+        );
+    }
+    if let Some(path) = options.import_credentials.as_deref() {
+        let label = auth::claude::import_claude_code_credentials(path, account_label)?;
+        auth::AuthStatus::invalidate_cache();
+        notify_running_server_auth_changed_best_effort(Some(provider.id)).await;
+        const WARNING: &str = "This is a one-time copy. Refreshing either copy may rotate the shared refresh token and disrupt Claude Code or jcode.";
+        if options.json {
+            println!(
+                "{}",
+                serde_json::json!({"status": "imported", "provider": "claude", "account_label": label, "warning": WARNING})
+            );
+        } else {
+            eprintln!("Imported Claude Code credentials into account '{label}'.");
+            eprintln!("Warning: {WARNING}");
+            eprintln!(
+                "Use /account switch {label} to select this account. Import does not validate credentials."
+            );
+        }
+        return Ok(());
     }
     if provider.target == LoginProviderTarget::Google
         && let Some(source) = options.google_client_json.as_deref()

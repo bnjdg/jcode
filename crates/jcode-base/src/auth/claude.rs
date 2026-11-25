@@ -406,6 +406,202 @@ pub fn upsert_account(account: AnthropicAccount) -> Result<String> {
     Ok(label)
 }
 
+/// Copy credentials from an explicitly selected Claude Code file or config
+/// directory into a new jcode account. The external file is never modified and
+/// no refresh is attempted here. Refreshing either copy later may rotate the
+/// shared refresh token and invalidate the other copy.
+pub fn import_claude_code_credentials(
+    path: &std::path::Path,
+    label: Option<&str>,
+) -> Result<String> {
+    use std::io::Read;
+
+    const MAX_CREDENTIALS_BYTES: u64 = 1024 * 1024;
+    let file = open_import_file(path)?;
+    let mut content = String::new();
+    file.take(MAX_CREDENTIALS_BYTES + 1)
+        .read_to_string(&mut content)
+        .context("Could not read Claude Code credentials as UTF-8")?;
+    anyhow::ensure!(
+        content.len() as u64 <= MAX_CREDENTIALS_BYTES,
+        "Claude Code credentials file is too large"
+    );
+    // Parser errors can contain values from the credential blob, so do not
+    // propagate them into CLI, TUI, or logs.
+    let creds = parse_claude_code_credentials_blob(&content)
+        .map_err(|_| anyhow::anyhow!("Invalid Claude Code credentials file"))?;
+    anyhow::ensure!(
+        !creds.access_token.trim().is_empty(),
+        "Claude Code credentials have no access token"
+    );
+    anyhow::ensure!(
+        !creds.refresh_token.trim().is_empty(),
+        "Claude Code credentials have no refresh token"
+    );
+
+    let requested = match label {
+        Some(label) => {
+            let label = label.trim();
+            anyhow::ensure!(
+                !label.is_empty()
+                    && label.len() <= 64
+                    && label
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+                    && !matches!(label, "default" | "main")
+                    && !label
+                        .strip_prefix("claude-")
+                        .is_some_and(|suffix| !suffix.is_empty()
+                            && suffix.bytes().all(|b| b.is_ascii_digit())),
+                "Invalid account label: use up to 64 letters, digits, underscores or hyphens, excluding legacy labels"
+            );
+            Some(label.to_string())
+        }
+        None => None,
+    };
+    let _store_lock =
+        crate::auth::account_store::lock_store(&crate::storage::jcode_dir()?, "auth.json")?;
+    let mut auth = load_auth_file()?;
+    anyhow::ensure!(
+        !auth
+            .anthropic_accounts
+            .iter()
+            .any(|account| (!creds.access_token.trim().is_empty()
+                && account.access == creds.access_token)
+                || (!creds.refresh_token.trim().is_empty()
+                    && account.refresh == creds.refresh_token)),
+        "These credentials are already present in a Claude account"
+    );
+    let label = requested.unwrap_or_else(|| {
+        crate::auth::account_store::next_account_label(
+            ACCOUNT_LABEL_PREFIX,
+            auth.anthropic_accounts
+                .iter()
+                .map(|account| account.label.as_str()),
+        )
+    });
+    anyhow::ensure!(
+        !auth
+            .anthropic_accounts
+            .iter()
+            .any(|account| account.label == label),
+        "An account with that label already exists"
+    );
+    let first = auth.anthropic_accounts.is_empty();
+    auth.anthropic_accounts.push(AnthropicAccount {
+        label: label.clone(),
+        access: creds.access_token,
+        refresh: creds.refresh_token,
+        expires: creds.expires_at,
+        email: None,
+        subscription_type: creds.subscription_type,
+        scopes: creds.scopes,
+    });
+    if first {
+        auth.active_anthropic_account = Some(label.clone());
+    }
+    save_auth_file(&auth)?;
+    Ok(label)
+}
+
+/// Pin each directory while traversing so a symlink swap cannot redirect an
+/// import to a different file. O_NONBLOCK prevents opening FIFOs from hanging.
+#[cfg(unix)]
+fn open_import_file(path: &std::path::Path) -> Result<std::fs::File> {
+    use std::os::fd::{AsRawFd, FromRawFd};
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::Component;
+
+    anyhow::ensure!(!path.as_os_str().is_empty(), "Credentials path is empty");
+    let mut components = path.components().peekable();
+    let base = if matches!(components.peek(), Some(Component::RootDir)) {
+        components.next();
+        "/"
+    } else {
+        "."
+    };
+    let mut current = std::fs::File::open(base).context("Could not open credentials path")?;
+    for component in components {
+        let name = match component {
+            Component::CurDir => continue,
+            Component::Normal(name) => name,
+            _ => anyhow::bail!("Credentials path must not contain parent components"),
+        };
+        anyhow::ensure!(
+            current.metadata()?.is_dir(),
+            "Credentials path contains a non-directory component"
+        );
+        let name = std::ffi::CString::new(name.as_bytes())
+            .map_err(|_| anyhow::anyhow!("Invalid credentials path"))?;
+        let fd = unsafe {
+            libc::openat(
+                current.as_raw_fd(),
+                name.as_ptr(),
+                libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK,
+            )
+        };
+        if fd < 0 {
+            return Err(std::io::Error::last_os_error())
+                .context("Could not open credentials path without following symlinks");
+        }
+        current = unsafe { std::fs::File::from_raw_fd(fd) };
+    }
+    if current.metadata()?.is_dir() {
+        let name = c".credentials.json";
+        let fd = unsafe {
+            libc::openat(
+                current.as_raw_fd(),
+                name.as_ptr(),
+                libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK,
+            )
+        };
+        if fd < 0 {
+            return Err(std::io::Error::last_os_error())
+                .context("Could not open credentials file in config directory");
+        }
+        current = unsafe { std::fs::File::from_raw_fd(fd) };
+    }
+    anyhow::ensure!(
+        current.metadata()?.is_file(),
+        "Credentials path is not a regular file"
+    );
+    Ok(current)
+}
+
+#[cfg(not(unix))]
+fn open_import_file(path: &std::path::Path) -> Result<std::fs::File> {
+    anyhow::ensure!(!path.as_os_str().is_empty(), "Credentials path is empty");
+    let mut checked = std::path::PathBuf::new();
+    for component in path.components() {
+        anyhow::ensure!(
+            !matches!(component, std::path::Component::ParentDir),
+            "Credentials path must not contain parent components"
+        );
+        checked.push(component.as_os_str());
+        let metadata =
+            std::fs::symlink_metadata(&checked).context("Could not inspect credentials path")?;
+        anyhow::ensure!(
+            !metadata.file_type().is_symlink(),
+            "Credentials path contains a symlink"
+        );
+    }
+    if std::fs::metadata(&checked)?.is_dir() {
+        checked.push(".credentials.json");
+    }
+    let metadata =
+        std::fs::symlink_metadata(&checked).context("Could not inspect credentials file")?;
+    anyhow::ensure!(
+        metadata.is_file() && !metadata.file_type().is_symlink(),
+        "Credentials path is not a regular file"
+    );
+    let file = std::fs::File::open(checked).context("Could not open credentials file")?;
+    anyhow::ensure!(
+        file.metadata()?.is_file(),
+        "Credentials path is not a regular file"
+    );
+    Ok(file)
+}
+
 /// Remove an account by label.
 pub fn remove_account(label: &str) -> Result<()> {
     let _store_lock =

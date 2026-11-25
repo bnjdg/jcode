@@ -1,6 +1,119 @@
 use super::*;
 use std::ffi::OsString;
 
+#[test]
+fn import_credentials_adds_named_account_without_changing_existing_account() {
+    let _lock = crate::storage::lock_test_env();
+    let temp = tempfile::TempDir::new().unwrap();
+    jcode_core::fs::set_directory_permissions_owner_only(temp.path()).unwrap();
+    let _home = EnvVarGuard::set("JCODE_HOME", temp.path());
+    set_active_account_override(None);
+    let original = AnthropicAccount {
+        label: "existing".into(),
+        access: "old-access".into(),
+        refresh: "old-refresh".into(),
+        expires: 123,
+        email: Some("existing@example.invalid".into()),
+        subscription_type: Some("pro".into()),
+        scopes: vec!["scope".into()],
+    };
+    save_auth_file(&JcodeAuthFile {
+        anthropic_accounts: vec![original.clone()],
+        active_anthropic_account: Some("existing".into()),
+        anthropic: None,
+    })
+    .unwrap();
+    let dir = temp.path().join("config");
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join(".credentials.json");
+    let input = r#"{"claudeAiOauth":{"accessToken":"new-access","refreshToken":"new-refresh","expiresAt":4102444800000,"subscriptionType":"max","scopes":["user:inference"]}}"#;
+    std::fs::write(&path, input).unwrap();
+    assert_eq!(
+        import_claude_code_credentials(&dir, Some("work")).unwrap(),
+        "work"
+    );
+    let auth = load_auth_file().unwrap();
+    assert_eq!(auth.active_anthropic_account.as_deref(), Some("existing"));
+    assert_eq!(
+        serde_json::to_value(&auth.anthropic_accounts[0]).unwrap(),
+        serde_json::to_value(original).unwrap()
+    );
+    let imported = &auth.anthropic_accounts[1];
+    assert_eq!(imported.label, "work");
+    assert_eq!(imported.access, "new-access");
+    assert_eq!(imported.refresh, "new-refresh");
+    assert_eq!(imported.expires, 4102444800000);
+    assert_eq!(imported.subscription_type.as_deref(), Some("max"));
+    assert_eq!(imported.scopes, ["user:inference"]);
+    assert_eq!(std::fs::read_to_string(path).unwrap(), input);
+}
+
+#[test]
+fn import_credentials_rejects_collisions_and_bad_input_without_changing_store() {
+    let _lock = crate::storage::lock_test_env();
+    let temp = tempfile::TempDir::new().unwrap();
+    jcode_core::fs::set_directory_permissions_owner_only(temp.path()).unwrap();
+    let _home = EnvVarGuard::set("JCODE_HOME", temp.path());
+    set_active_account_override(None);
+    let path = temp.path().join("creds.json");
+    std::fs::write(&path, r#"{"claudeAiOauth":{"accessToken":"first-access","refreshToken":"first-refresh","expiresAt":42}}"#).unwrap();
+    assert_eq!(
+        import_claude_code_credentials(&path, None).unwrap(),
+        primary_account_label()
+    );
+    let before = std::fs::read(jcode_path().unwrap()).unwrap();
+    assert!(import_claude_code_credentials(&path, Some("another")).is_err());
+    std::fs::write(
+        &path,
+        r#"{"accessToken":"another-access","refreshToken":"first-refresh"}"#,
+    )
+    .unwrap();
+    assert!(import_claude_code_credentials(&path, Some("another")).is_err());
+    std::fs::write(
+        &path,
+        r#"{"accessToken":"another-access","refreshToken":"another-refresh"}"#,
+    )
+    .unwrap();
+    assert!(import_claude_code_credentials(&path, Some(&primary_account_label())).is_err());
+    assert!(import_claude_code_credentials(&path, Some("default")).is_err());
+    std::fs::write(&path, r#"{"accessToken":"another-access"}"#).unwrap();
+    assert!(
+        import_claude_code_credentials(&path, None)
+            .unwrap_err()
+            .to_string()
+            .contains("no refresh token")
+    );
+    std::fs::write(
+        &path,
+        r#"{"accessToken":"secret-synthetic","expiresAt":"secret-synthetic"}"#,
+    )
+    .unwrap();
+    let err = import_claude_code_credentials(&path, None).unwrap_err();
+    assert!(!format!("{err:#}").contains("secret-synthetic"));
+    assert_eq!(std::fs::read(jcode_path().unwrap()).unwrap(), before);
+}
+
+#[cfg(unix)]
+#[test]
+fn import_credentials_rejects_symlinks_and_special_files() {
+    use std::os::unix::fs::symlink;
+    let _lock = crate::storage::lock_test_env();
+    let temp = tempfile::TempDir::new().unwrap();
+    let _home = EnvVarGuard::set("JCODE_HOME", temp.path());
+    let dir = temp.path().join("config");
+    std::fs::create_dir(&dir).unwrap();
+    let path = temp.path().join("real.json");
+    std::fs::write(&path, r#"{"accessToken":"synthetic"}"#).unwrap();
+    symlink(&path, dir.join(".credentials.json")).unwrap();
+    assert!(import_claude_code_credentials(&dir, None).is_err());
+    let link = temp.path().join("link");
+    symlink(&dir, &link).unwrap();
+    assert!(import_claude_code_credentials(&link, None).is_err());
+    assert!(import_claude_code_credentials(&dir.join(".credentials.json"), None).is_err());
+    assert!(import_claude_code_credentials(std::path::Path::new("/dev/null"), None).is_err());
+    assert!(!jcode_path().unwrap().exists());
+}
+
 struct EnvVarGuard {
     key: &'static str,
     previous: Option<OsString>,

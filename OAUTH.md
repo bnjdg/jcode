@@ -50,6 +50,41 @@ Credential discovery order is:
 4. `~/.local/share/opencode/auth.json`
 5. `~/.pi/agent/auth.json`
 
+### Multiple Claude accounts
+
+To copy an existing Claude Code login into a separate saved Jcode account,
+pass its credentials file or Claude Code config directory:
+
+```bash
+jcode login claude --import-credentials /path/to/.credentials.json
+```
+
+The file must contain Claude Code OAuth JSON (a `claudeAiOauth` wrapper or a
+bare OAuth object). A directory is resolved to its `.credentials.json` file.
+This reads the source without modifying it and saves a new account in
+`~/.jcode/auth.json`. The command reports the account label. It rejects duplicate
+credentials or a conflicting label rather than replacing an existing account.
+Symlinked paths are rejected. A file import is not a macOS Keychain import.
+
+In the TUI, use `/account claude import ~/.claude-saeed` to import from a
+config directory, or provide the path to its credentials file. Use the label
+reported after a successful import to select that account.
+
+Alternatively, `/account claude add` starts a separate Claude login and
+`/account claude` opens the account picker. Use `/account claude switch <label>`
+to select a saved account, replacing `<label>` with the label shown in the
+picker. Generated labels look like `claude-otter` and `claude-fox`.
+
+**Token rotation risk:** copying a Claude Code OAuth login is a one-time copy,
+not synchronization. Anthropic can rotate refresh tokens, so when either
+client refreshes its copy, the other copy may stop working and require a fresh
+login. For independent sessions, prefer separate OAuth logins with
+`/account claude add` rather than copying the same login between clients.
+
+Treat both the source file and `~/.jcode/auth.json` as secrets. Keep them
+private, do not commit or share them, and never paste credential JSON or tokens
+into a Jcode chat, terminal command argument, issue, or log.
+
 ### Direct Anthropic API (default)
 `--provider claude` uses the direct Anthropic Messages API by default.
 jcode owns the full runtime path itself: auth, refresh, request shaping, tool

@@ -969,6 +969,10 @@ impl App {
                 ));
             }
             suggestions.push(("/account claude add".into(), "Add a new Claude account"));
+            suggestions.push((
+                "/account claude import".into(),
+                "Import Claude Code credentials from a local path",
+            ));
             suggestions.push(("/account openai add".into(), "Add a new OpenAI account"));
             suggestions.push((
                 "/account openai transport".into(),
@@ -1688,6 +1692,7 @@ impl App {
                 | "/account default-provider"
                 | "/account default-model"
                 | "/account claude switch"
+                | "/account claude import"
                 | "/account claude remove"
                 | "/account openai switch"
                 | "/account openai remove"

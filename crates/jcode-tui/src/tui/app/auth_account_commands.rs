@@ -250,6 +250,14 @@ fn parse_account_command(trimmed: &str) -> Option<Result<AccountCommand, String>
             "status" if provider.id == "jcode" => AccountCommand::JcodeStatus,
             "manage" if provider.id == "jcode" => AccountCommand::JcodeManage,
             "logout" if provider.id == "jcode" => AccountCommand::JcodeLogout,
+            "import" if provider.id == "claude" => {
+                if value.is_empty() {
+                    return Some(Err("Usage: /account claude import <path>".to_string()));
+                }
+                AccountCommand::ImportClaudeCredentials {
+                    path: value.to_string(),
+                }
+            }
             "add" => AccountCommand::Add {
                 provider_id: provider.id.to_string(),
                 label: (!value.is_empty()).then(|| value.to_string()),
@@ -444,6 +452,11 @@ pub(crate) fn execute_account_command_local(app: &mut App, command: AccountComma
         AccountCommand::Add { provider_id, label } => {
             execute_account_add_local(app, &provider_id, label.as_deref())
         }
+        AccountCommand::ImportClaudeCredentials { path } => {
+            if import_claude_credentials(app, &path) {
+                app.trigger_provider_auth_changed(Some("claude"), false, true);
+            }
+        }
         AccountCommand::Switch { provider_id, label } => match provider_id.as_str() {
             "claude" => app.switch_account(&label),
             "openai" => app.switch_openai_account(&label),
@@ -525,6 +538,11 @@ pub(crate) async fn execute_account_command_remote(
                     .set_service_tier(if enabled { "priority" } else { "off" })
                     .await?;
             }
+            AccountCommand::ImportClaudeCredentials { path } => {
+                if import_claude_credentials(app, &path) {
+                    remote.notify_auth_changed_for_provider_detached(Some("claude"));
+                }
+            }
             other => execute_account_command_local(app, other),
         }
         return Ok(());
@@ -603,6 +621,11 @@ pub(crate) async fn execute_account_command_remote(
         } if crate::tui::is_ssh_remote() => {
             app.start_ssh_account_login(&provider_id, &label);
         }
+        AccountCommand::ImportClaudeCredentials { .. } => {
+            app.push_display_message(DisplayMessage::error(
+                "Credential import is local only and is unavailable over SSH. Run jcode login claude --import-credentials <path> on the runtime host.",
+            ));
+        }
         other if crate::tui::is_ssh_remote() => {
             if let Some(args) = ssh_account_runtime_args(&other) {
                 remote.runtime_command("ssh_account", args).await?;
@@ -613,6 +636,38 @@ pub(crate) async fn execute_account_command_remote(
         _ => app.remote_account_management_notice(),
     }
     Ok(())
+}
+
+fn import_claude_credentials(app: &mut App, path: &str) -> bool {
+    let path = if path == "~" {
+        dirs::home_dir()
+    } else if let Some(rest) = path.strip_prefix("~/") {
+        dirs::home_dir().map(|home| home.join(rest))
+    } else {
+        Some(std::path::PathBuf::from(path))
+    };
+    let Some(path) = path else {
+        app.push_display_message(DisplayMessage::error(
+            "Cannot resolve home directory for credential import.",
+        ));
+        return false;
+    };
+    match crate::auth::claude::import_claude_code_credentials(&path, None) {
+        Ok(label) => {
+            crate::auth::AuthStatus::invalidate_cache();
+            app.invalidate_model_picker_cache();
+            app.push_display_message(DisplayMessage::system(format!(
+                "Imported Claude account {label}. Copied refresh tokens can rotate and disrupt Claude Code's login."
+            )));
+            true
+        }
+        Err(_) => {
+            app.push_display_message(DisplayMessage::error(
+                "Could not import Claude Code credentials. Check the path, file format, and whether this account was already imported.",
+            ));
+            false
+        }
+    }
 }
 
 fn ssh_account_runtime_args(command: &AccountCommand) -> Option<Vec<String>> {
@@ -1114,6 +1169,28 @@ mod tests {
     fn named_provider_login_does_not_discard_label() {
         assert!(
             matches!(parse_account_command("/account openai login work team"), Some(Ok(AccountCommand::Add { provider_id, label: Some(label) })) if provider_id == "openai" && label == "work team")
+        );
+    }
+
+    #[test]
+    fn claude_import_parses_a_path_without_interpreting_it_as_an_account() {
+        assert!(matches!(
+            parse_account_command("/account claude import ~/Claude Profiles/work"),
+            Some(Ok(AccountCommand::ImportClaudeCredentials { path })) if path == "~/Claude Profiles/work"
+        ));
+        assert!(matches!(
+            parse_account_command("/account claude import"),
+            Some(Err(message)) if message.contains("Usage:")
+        ));
+    }
+
+    #[test]
+    fn claude_import_is_never_forwarded_as_an_ssh_runtime_command() {
+        assert!(
+            ssh_account_runtime_args(&AccountCommand::ImportClaudeCredentials {
+                path: "/local/private/credentials.json".into(),
+            })
+            .is_none()
         );
     }
 

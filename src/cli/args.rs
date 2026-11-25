@@ -298,6 +298,31 @@ pub(crate) enum Command {
         /// AWS region for Bedrock (default us-east-2).
         #[arg(long)]
         region: Option<String>,
+
+        /// Import existing Claude Code credentials from a `.credentials.json` file
+        /// or a Claude Code config directory (Claude only).
+        #[arg(
+            long,
+            value_name = "PATH",
+            conflicts_with_all = [
+                "print_auth_url",
+                "callback_url",
+                "auth_code",
+                "complete",
+                "flow_id",
+                "cancel",
+                "device_code",
+                "api_base",
+                "api_key",
+                "api_key_env",
+                "region",
+                "google_access_tier",
+                "google_services",
+                "setup",
+                "google_client_json"
+            ]
+        )]
+        import_credentials: Option<std::path::PathBuf>,
     },
 
     /// Log in to and manage your Jcode account

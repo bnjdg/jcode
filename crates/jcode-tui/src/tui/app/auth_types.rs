@@ -167,6 +167,9 @@ pub(crate) enum AccountCommand {
         provider_id: String,
         label: Option<String>,
     },
+    ImportClaudeCredentials {
+        path: String,
+    },
     Switch {
         provider_id: String,
         label: String,

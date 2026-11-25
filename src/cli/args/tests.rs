@@ -643,8 +643,10 @@ fn login_no_browser_flag_parses() {
             cancel,
             device_code,
             region,
+            import_credentials,
         }) => {
             assert!(region.is_none());
+            assert!(import_credentials.is_none());
             assert!(provider.is_none());
             assert!(account.is_none());
             assert!(no_browser);
@@ -1231,6 +1233,96 @@ fn api_stdio_accepts_alias_and_daemon_socket_but_not_api_socket() {
             ])
             .is_err(),
             "stdio must not silently ignore an API socket override"
+        );
+    }
+}
+
+#[test]
+fn login_import_credentials_parses_and_conflicts_with_oauth_and_key_flags() {
+    std::thread::Builder::new()
+        .stack_size(16 * 1024 * 1024)
+        .spawn(login_import_credentials_parse_checks)
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+fn login_import_credentials_parse_checks() {
+    let args = Args::try_parse_from([
+        "jcode",
+        "login",
+        "claude",
+        "--import-credentials",
+        "/tmp/claude-creds.json",
+        "--account",
+        "work",
+        "--json",
+        "--no-validate",
+    ])
+    .unwrap();
+    match args.command {
+        Some(Command::Login {
+            provider,
+            account,
+            json,
+            no_validate,
+            import_credentials,
+            ..
+        }) => {
+            assert_eq!(provider, Some(ProviderChoice::Claude));
+            assert_eq!(account.as_deref(), Some("work"));
+            assert!(json);
+            assert!(no_validate);
+            assert_eq!(
+                import_credentials.as_deref(),
+                Some(std::path::Path::new("/tmp/claude-creds.json"))
+            );
+        }
+        other => panic!("unexpected command: {:?}", other),
+    }
+
+    for conflicting_flag in [
+        "--print-auth-url",
+        "--complete",
+        "--cancel",
+        "--device-code",
+    ] {
+        assert!(
+            Args::try_parse_from([
+                "jcode",
+                "login",
+                "claude",
+                "--import-credentials",
+                "/tmp/claude-creds.json",
+                conflicting_flag,
+            ])
+            .is_err(),
+            "{conflicting_flag} must conflict with --import-credentials"
+        );
+    }
+
+    for conflicting_pair in [
+        ["--callback-url", "https://localhost/cb?code=1"],
+        ["--auth-code", "code123"],
+        ["--flow-id", "flow_1"],
+        ["--api-base", "https://example.com"],
+        ["--api-key", "sk-test"],
+        ["--api-key-env", "TEST_KEY"],
+        ["--region", "us-east-1"],
+    ] {
+        assert!(
+            Args::try_parse_from([
+                "jcode",
+                "login",
+                "claude",
+                "--import-credentials",
+                "/tmp/claude-creds.json",
+                conflicting_pair[0],
+                conflicting_pair[1],
+            ])
+            .is_err(),
+            "{} must conflict with --import-credentials",
+            conflicting_pair[0]
         );
     }
 }

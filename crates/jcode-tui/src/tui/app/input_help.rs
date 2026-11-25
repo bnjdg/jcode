@@ -238,6 +238,13 @@ impl App {
             }
             _ => return None,
         };
+        let help = if matches!(topic.as_str(), "account" | "accounts") {
+            format!(
+                "{help}\n\n/account claude import <path>\nImport a local Claude Code credentials file or config directory. Copied refresh tokens can rotate and disrupt Claude Code. Unavailable over SSH."
+            )
+        } else {
+            help.to_string()
+        };
         let help = help.replace(
             "{effort_keys}",
             &crate::tui::keybind::effort_switch_keys_label(),
