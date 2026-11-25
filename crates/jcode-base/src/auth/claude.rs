@@ -1093,6 +1093,34 @@ pub fn has_unconsented_native_auth() -> bool {
     native_credentials_present() && !native_source_allowed()
 }
 
+/// A short display label for a usable *default* Claude OAuth login that is
+/// served by [`load_credentials`] when no saved account is bound, i.e. an
+/// approved external Claude Code credentials file or native (Keychain/env)
+/// login. Returns `None` when the only usable OAuth logins are jcode's own
+/// saved accounts.
+///
+/// This is what lets the model picker and account switcher keep offering the
+/// user's own (unbound) login after they import additional named accounts,
+/// instead of the generic route silently disappearing.
+pub fn default_login_label() -> Option<String> {
+    // Native keychain/env token (consented).
+    if native_source_allowed() && native_credentials_present() {
+        return Some(native_source_display_name().to_string());
+    }
+    // Approved external Claude Code credentials file.
+    if let Ok(path) = claude_code_path()
+        && path.exists()
+        && crate::config::Config::external_auth_source_allowed_for_path_cached(
+            CLAUDE_CODE_AUTH_SOURCE_ID,
+            &path,
+        )
+        && load_claude_code_credentials().is_ok()
+    {
+        return Some("Claude Code".to_string());
+    }
+    None
+}
+
 /// Human-facing name for the Claude Code native credential source, reflecting
 /// where the credentials actually live on this platform.
 pub fn native_source_display_name() -> &'static str {

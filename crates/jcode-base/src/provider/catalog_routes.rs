@@ -191,7 +191,27 @@ fn expand_saved_account_routes(mut routes: Vec<ModelRoute>) -> Vec<ModelRoute> {
         }
     };
     if !claude.is_empty() {
-        routes.retain(|route| route.api_method != "claude-oauth");
+        // Keep the generic `claude-oauth` route when a usable *default* login
+        // (approved external Claude Code file, or native Keychain/env) is
+        // available but is not one of the named saved accounts. Selecting it
+        // clears the bound account and routes through `load_credentials`. Drop
+        // it otherwise so the picker only lists concrete accounts.
+        match crate::auth::claude::default_login_label() {
+            Some(default_label) => {
+                for route in routes
+                    .iter_mut()
+                    .filter(|route| route.api_method == "claude-oauth")
+                {
+                    let identity = format!("default login \u{b7} {default_label}");
+                    route.detail = if route.detail.is_empty() {
+                        identity
+                    } else {
+                        format!("{identity} \u{b7} {}", route.detail)
+                    };
+                }
+            }
+            None => routes.retain(|route| route.api_method != "claude-oauth"),
+        }
         // Auth and disk-catalog reads are account facts, not model facts.
         let active_label = crate::auth::claude::active_account_label();
         let now = chrono::Utc::now().timestamp_millis();

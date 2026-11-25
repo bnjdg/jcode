@@ -274,6 +274,11 @@ fn parse_account_command(trimmed: &str) -> Option<Result<AccountCommand, String>
                     label: value.to_string(),
                 }
             }
+            "use-default" | "default" if provider.id == "claude" => {
+                AccountCommand::UseDefaultLogin {
+                    provider_id: provider.id.to_string(),
+                }
+            }
             "remove" | "rm" | "delete" => {
                 if value.is_empty() {
                     return Some(Err(format!(
@@ -465,6 +470,13 @@ pub(crate) fn execute_account_command_local(app: &mut App, command: AccountComma
                 provider_id
             ))),
         },
+        AccountCommand::UseDefaultLogin { provider_id } => match provider_id.as_str() {
+            "claude" => app.use_default_claude_login(),
+            _ => app.push_display_message(DisplayMessage::error(format!(
+                "Provider {} does not support a default login.",
+                provider_id
+            ))),
+        },
         AccountCommand::SwitchShorthand { label } => app.switch_account_by_label(&label),
         AccountCommand::Remove { provider_id, label } => match provider_id.as_str() {
             "claude" => app.remove_account(&label),
@@ -516,7 +528,9 @@ pub(crate) async fn execute_account_command_remote(
     if !crate::tui::is_ssh_remote()
         && !matches!(
             &command,
-            AccountCommand::Switch { .. } | AccountCommand::SwitchShorthand { .. }
+            AccountCommand::Switch { .. }
+                | AccountCommand::SwitchShorthand { .. }
+                | AccountCommand::UseDefaultLogin { .. }
         )
     {
         match command {
@@ -568,6 +582,16 @@ pub(crate) async fn execute_account_command_remote(
                 label: label.clone(),
             });
             app.set_status_notice(format!("Account switch requested: {label}"));
+        }
+        AccountCommand::UseDefaultLogin { provider_id } => {
+            if provider_id != "claude" {
+                app.remote_account_management_notice();
+                return Ok(());
+            }
+            let spec = app.default_claude_login_model_spec();
+            remote.set_model(&spec).await?;
+            app.remote_model_switch_in_flight = true;
+            app.set_status_notice("Switching to default Claude login...".to_string());
         }
         AccountCommand::SwitchShorthand { label } => {
             let inventory = if crate::tui::is_ssh_remote() {

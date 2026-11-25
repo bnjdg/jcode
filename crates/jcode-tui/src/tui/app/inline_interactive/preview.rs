@@ -61,8 +61,8 @@ impl App {
         let remainder = remainder.trim();
 
         match first {
-            "doctor" | "switch" | "use" | "add" | "login" | "remove" | "rm" | "delete"
-            | "default-provider" | "default-model" => return None,
+            "doctor" | "switch" | "use" | "use-default" | "default" | "add" | "login"
+            | "remove" | "rm" | "delete" | "default-provider" | "default-model" => return None,
             "list" | "ls" => {
                 return Some(InlinePickerPreviewRequest::Account {
                     provider_filter: None,
@@ -94,9 +94,9 @@ impl App {
                     provider_filter: Some(provider_filter),
                     filter: String::new(),
                 }),
-                "doctor" | "settings" | "login" | "add" | "switch" | "use" | "remove" | "rm"
-                | "delete" | "transport" | "effort" | "fast" | "premium" | "api-base"
-                | "api-key-name" | "env-file" | "default-model" => None,
+                "doctor" | "settings" | "login" | "add" | "switch" | "use" | "use-default"
+                | "default" | "remove" | "rm" | "delete" | "transport" | "effort" | "fast"
+                | "premium" | "api-base" | "api-key-name" | "env-file" | "default-model" => None,
                 _ => Some(InlinePickerPreviewRequest::Account {
                     provider_filter: Some(provider_filter),
                     filter: remainder.to_string(),

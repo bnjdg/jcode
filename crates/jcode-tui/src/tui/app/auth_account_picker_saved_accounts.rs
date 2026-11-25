@@ -331,6 +331,20 @@ impl App {
         let active_label = crate::auth::claude::active_account_label();
         let now_ms = chrono::Utc::now().timestamp_millis();
         let accounts = crate::auth::claude::list_accounts().unwrap_or_default();
+        if let Some(default_label) = crate::auth::claude::default_login_label() {
+            let bound = self.provider.oauth_account_label().is_some();
+            let active_suffix = if bound { "" } else { " - active" };
+            items.push(crate::tui::account_picker::AccountPickerItem::action(
+                provider.id,
+                provider.display_name,
+                "Use default login".to_string(),
+                format!("{default_label} - unbound default Claude login{active_suffix}"),
+                crate::tui::account_picker::AccountPickerCommand::SubmitInput(format!(
+                    "/account {} use-default",
+                    provider.id
+                )),
+            ));
+        }
         for account in &accounts {
             let status = if account.expires > now_ms {
                 "valid"

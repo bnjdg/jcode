@@ -971,6 +971,55 @@ impl App {
         self.switch_saved_oauth_account("claude", label);
     }
 
+    /// The model spec that selects the generic (unbound) Claude OAuth route, so
+    /// the runtime falls back to `load_credentials` (the external Claude Code /
+    /// native default login) instead of a bound saved account.
+    pub(super) fn default_claude_login_model_spec(&self) -> String {
+        let model = if self.is_remote {
+            self.remote_provider_model.clone().unwrap_or_default()
+        } else {
+            self.provider.model()
+        };
+        let bare = jcode_provider_core::selection::explicit_model_provider_prefix(model.trim())
+            .map(|(_, _, rest)| rest)
+            .unwrap_or_else(|| model.trim())
+            .trim();
+        let bare = bare
+            .split_once(':')
+            .filter(|(method, _)| {
+                jcode_provider_core::oauth_account_label(method).is_some()
+            })
+            .map(|(_, rest)| rest)
+            .unwrap_or(bare);
+        format!("claude-oauth:{bare}")
+    }
+
+    /// Clear any bound Claude account and route through the default login.
+    pub(super) fn use_default_claude_login(&mut self) {
+        let spec = self.default_claude_login_model_spec();
+        match self.provider.set_model(&spec) {
+            Ok(()) => {
+                self.finalize_model_switch(&spec);
+                crate::auth::AuthStatus::invalidate_cache();
+                let provider = self.provider.clone();
+                if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                    handle.spawn(async move {
+                        provider.invalidate_credentials().await;
+                    });
+                }
+                self.set_context_limit_and_sync_budget(self.provider.context_window());
+                self.push_display_message(DisplayMessage::system(
+                    "Switched to the default Claude login (unbound).".to_string(),
+                ));
+            }
+            Err(error) => {
+                self.push_display_message(DisplayMessage::error(format!(
+                    "Failed to switch to the default Claude login: {error}"
+                )));
+            }
+        }
+    }
+
     fn switch_saved_oauth_account(&mut self, provider_id: &str, label: &str) {
         let selection = match saved_account_route_selection(
             provider_id,

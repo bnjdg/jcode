@@ -174,6 +174,11 @@ pub(crate) enum AccountCommand {
         provider_id: String,
         label: String,
     },
+    /// Switch to the provider's default (unbound) login, clearing any bound
+    /// saved account. Serves the external/native Claude Code login.
+    UseDefaultLogin {
+        provider_id: String,
+    },
     SwitchShorthand {
         label: String,
     },
