@@ -130,3 +130,66 @@ async fn saved_account_observed_binding_is_persisted() {
             .contains("personal")
     );
 }
+
+struct ZaiCompatibleSlotProvider;
+
+#[async_trait]
+impl Provider for ZaiCompatibleSlotProvider {
+    async fn complete(
+        &self,
+        _: &[Message],
+        _: &[ToolDefinition],
+        _: &str,
+        _: Option<&str>,
+    ) -> Result<EventStream> {
+        panic!("metadata test must not send a request")
+    }
+    // The compat profile runs in the OpenRouter execution slot.
+    fn name(&self) -> &str {
+        "OpenRouter"
+    }
+    fn execution_identity(&self) -> Option<jcode_provider_core::ExecutionIdentity> {
+        Some(jcode_provider_core::ExecutionIdentity {
+            kind: jcode_provider_core::ExecutionKind::OpenAiCompatible,
+            key: "zai".to_string(),
+            label: "Z.AI".to_string(),
+        })
+    }
+    fn fork(&self) -> Arc<dyn Provider> {
+        Arc::new(Self)
+    }
+}
+
+#[tokio::test]
+async fn compatible_profile_quota_error_is_not_recorded_against_openrouter() {
+    let _guard = crate::storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let prior = std::env::var_os("JCODE_HOME");
+    crate::env::set_var("JCODE_HOME", home.path());
+    crate::config::Config::invalidate_cache();
+    crate::provider::clear_provider_unavailable_for_account("zai");
+    crate::provider::clear_provider_unavailable_for_account("openrouter");
+
+    let provider: Arc<dyn Provider> = Arc::new(ZaiCompatibleSlotProvider);
+    let mut agent = Agent::new(provider, Registry::empty());
+    agent.record_failed_account_route("429 Too Many Requests: Usage limit reached for 5 hour");
+
+    let zai = crate::provider::provider_unavailability_detail_for_account("zai");
+    let openrouter = crate::provider::provider_unavailability_detail_for_account("openrouter");
+    crate::provider::clear_provider_unavailable_for_account("zai");
+    crate::provider::clear_provider_unavailable_for_account("openrouter");
+    match prior {
+        Some(value) => crate::env::set_var("JCODE_HOME", value),
+        None => crate::env::remove_var("JCODE_HOME"),
+    }
+    crate::config::Config::invalidate_cache();
+
+    assert!(
+        zai.is_some(),
+        "z.ai quota must be recorded under its profile"
+    );
+    assert!(
+        openrouter.is_none(),
+        "z.ai quota must not block real OpenRouter models: {openrouter:?}"
+    );
+}

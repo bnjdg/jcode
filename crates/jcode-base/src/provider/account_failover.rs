@@ -27,38 +27,61 @@ impl super::MultiProvider {
         }
     }
 
-    pub(super) fn provider_runtime_cooldown_key(&self, provider: ActiveProvider) -> String {
-        match provider {
+    /// Identity of the runtime serving `provider`'s slot. The OpenRouter slot
+    /// also runs direct OpenAI-compatible profiles. Those share a slot, not
+    /// credentials, quotas or catalogs, so they get their own profile key.
+    pub(super) fn slot_execution_identity(
+        &self,
+        provider: ActiveProvider,
+    ) -> jcode_provider_core::ExecutionIdentity {
+        use jcode_provider_core::{ExecutionIdentity, ExecutionKind};
+        if provider == ActiveProvider::OpenRouter {
+            if let Some((name, method, _)) = self
+                .active_openrouter_execution_provider()
+                .and_then(|runtime| runtime.direct_openai_compatible_route_parts())
+            {
+                let key = jcode_provider_core::route_pool_key(&method)
+                    .filter(|id| !id.is_empty())
+                    .unwrap_or_else(|| "openai-compatible".to_string());
+                let label = if name.trim().is_empty() {
+                    "OpenAI-compatible".to_string()
+                } else {
+                    name
+                };
+                return ExecutionIdentity {
+                    kind: ExecutionKind::OpenAiCompatible,
+                    key,
+                    label,
+                };
+            }
+            return ExecutionIdentity {
+                kind: ExecutionKind::OpenRouter,
+                key: "openrouter".to_string(),
+                label: "OpenRouter".to_string(),
+            };
+        }
+        let key = match provider {
             ActiveProvider::OpenAI if !self.provider_uses_oauth_accounts(provider) => {
                 "openai-api".to_string()
             }
             ActiveProvider::Claude if !self.provider_uses_oauth_accounts(provider) => {
                 "anthropic-api".to_string()
             }
-            // Compatible profiles share an execution slot, not credentials or
-            // endpoint quotas. The profile ID also matches pool route keys.
-            ActiveProvider::OpenRouter => self
-                .active_openrouter_execution_provider()
-                .and_then(|runtime| runtime.direct_openai_compatible_route_parts())
-                .and_then(|(_, method, _)| jcode_provider_core::route_pool_key(&method))
-                .filter(|id| !id.is_empty())
-                .unwrap_or_else(|| "openrouter".to_string()),
             _ => Self::provider_key(provider).to_string(),
+        };
+        ExecutionIdentity {
+            kind: ExecutionKind::Native,
+            key,
+            label: Self::provider_label(provider).to_string(),
         }
     }
 
-    /// Human label for the active execution slot. Compatible profiles report
-    /// their own name (e.g. Z.AI) instead of the shared OpenRouter slot name.
+    pub(super) fn provider_runtime_cooldown_key(&self, provider: ActiveProvider) -> String {
+        self.slot_execution_identity(provider).key
+    }
+
     pub(super) fn provider_runtime_label(&self, provider: ActiveProvider) -> String {
-        if provider == ActiveProvider::OpenRouter
-            && let Some((name, _, _)) = self
-                .active_openrouter_execution_provider()
-                .and_then(|runtime| runtime.direct_openai_compatible_route_parts())
-            && !name.is_empty()
-        {
-            return name;
-        }
-        Self::provider_label(provider).to_string()
+        self.slot_execution_identity(provider).label
     }
 }
 

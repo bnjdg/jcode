@@ -31,7 +31,7 @@ impl MultiProvider {
     ) -> ProviderFailoverPrompt {
         ProviderFailoverPrompt {
             from_provider: Self::provider_key(from).to_string(),
-            from_label: Self::provider_label(from).to_string(),
+            from_label: self.provider_runtime_label(from),
             to_provider: Self::provider_key(to).to_string(),
             to_label: Self::provider_label(to).to_string(),
             target_route: None,
@@ -66,12 +66,28 @@ impl MultiProvider {
     }
 
     pub(super) fn no_provider_available_error(&self, notes: &[String]) -> anyhow::Error {
-        let mut msg = "No tokens/providers left: no usable provider right now. Anthropic/OpenAI usage may be exhausted and GitHub Copilot is not authenticated or currently unavailable.".to_string();
+        let active = self.active_provider();
+        let identity = self.slot_execution_identity(active);
+        // Name the runtime that actually failed. A z.ai or OpenRouter quota
+        // error must not be described as Anthropic/OpenAI exhaustion.
+        let mut msg = match active {
+            ActiveProvider::Claude | ActiveProvider::OpenAI | ActiveProvider::Copilot => {
+                "No tokens/providers left: no usable provider right now. Anthropic/OpenAI usage may be exhausted and GitHub Copilot is not authenticated or currently unavailable.".to_string()
+            }
+            _ => format!(
+                "No tokens/providers left: {} is unavailable right now and no fallback is ready.",
+                identity.label
+            ),
+        };
         if !notes.is_empty() {
             msg.push_str(" Details: ");
             msg.push_str(&notes.join(" | "));
         }
-        let extra_guidance = self.additional_no_provider_guidance();
+        let extra_guidance = if matches!(active, ActiveProvider::Claude | ActiveProvider::OpenAI) {
+            self.additional_no_provider_guidance()
+        } else {
+            Vec::new()
+        };
         if !extra_guidance.is_empty() {
             msg.push(' ');
             msg.push_str(&extra_guidance.join(" "));

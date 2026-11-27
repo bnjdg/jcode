@@ -115,12 +115,13 @@ impl Agent {
             _ => return,
         };
         let label = self.provider.oauth_account_label();
-        // Compatible profiles (z.ai, custom endpoints) share the OpenRouter
-        // slot. Record under the profile key so a z.ai quota error never
-        // blocks real OpenRouter models after a model switch.
+        // The OpenRouter slot also runs direct OpenAI-compatible profiles
+        // (z.ai, Azure, custom). Key by the serving runtime so a z.ai quota
+        // error never blocks real OpenRouter models after a model switch.
         let openrouter_key = (provider == "openrouter").then(|| {
             self.provider
-                .runtime_cooldown_key()
+                .execution_identity()
+                .map(|identity| identity.key)
                 .unwrap_or_else(|| "openrouter".to_string())
         });
         let (key, label) = match (
@@ -383,10 +384,7 @@ impl Agent {
             Ok(()) => {
                 let current = self.provider.reasoning_effort();
                 self.session.reasoning_effort = current.clone();
-                crate::session_effort::record_session_effort(
-                    &self.session.id,
-                    current.as_deref(),
-                );
+                crate::session_effort::record_session_effort(&self.session.id, current.as_deref());
                 self.log_env_snapshot("jarvis_default_reasoning_effort");
                 Some(current)
             }

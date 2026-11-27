@@ -136,8 +136,8 @@ impl App {
             }
             ("openrouter", _) => self
                 .provider
-                .direct_openai_compatible_route_parts()
-                .and_then(|(_, method, _)| jcode_provider_core::route_pool_key(&method))
+                .execution_identity()
+                .map(|identity| identity.key)
                 .unwrap_or_else(|| provider.to_string()),
             _ => provider.to_string(),
         };

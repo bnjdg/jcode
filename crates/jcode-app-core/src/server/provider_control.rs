@@ -333,8 +333,8 @@ pub(super) fn automatic_failover_source_is_pool_member(agent: &Agent) -> bool {
         }
         ("claude" | "openai", _) => return false,
         ("openrouter", _) => provider
-            .direct_openai_compatible_route_parts()
-            .and_then(|(_, method, _)| jcode_provider_core::route_pool_key(&method))
+            .execution_identity()
+            .map(|identity| identity.key)
             .unwrap_or_else(|| name.to_string()),
         _ => name.to_string(),
     };

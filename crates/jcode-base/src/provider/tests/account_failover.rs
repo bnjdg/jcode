@@ -91,6 +91,9 @@ fn compatible_cooldowns_do_not_follow_picker_switch_to_openrouter() {
                     routes_memo: Mutex::new(None),
                     post_auth_refreshes_pending: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
                 };
+                let identity = provider.execution_identity().unwrap();
+                assert_eq!(identity.kind, jcode_provider_core::ExecutionKind::OpenAiCompatible);
+                assert_eq!(identity.key, "zai");
                 let result = if split {
                     provider
                         .complete_split(&[], &[], "static", "dynamic", None)
@@ -109,6 +112,9 @@ fn compatible_cooldowns_do_not_follow_picker_switch_to_openrouter() {
                     detail: String::new(),
                 };
                 provider.set_route_selection(&selection).unwrap();
+                let identity = provider.execution_identity().unwrap();
+                assert_eq!(identity.kind, jcode_provider_core::ExecutionKind::OpenRouter);
+                assert_eq!(identity.key, "openrouter");
                 let result = if split {
                     provider
                         .complete_split(&[], &[], "static", "dynamic", None)

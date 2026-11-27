@@ -376,11 +376,7 @@ impl MultiProvider {
             } else {
                 Self::provider_key(provider).to_string()
             };
-            models::record_provider_unavailable_for_account_label(
-                &key,
-                account.as_deref(),
-                reason,
-            );
+            models::record_provider_unavailable_for_account_label(&key, account.as_deref(), reason);
             return Err(anyhow::anyhow!(prompt.to_error_message()));
         }
         let account = self
@@ -1936,8 +1932,8 @@ impl Provider for MultiProvider {
         self.selected_account_for_provider(self.active_provider())
     }
 
-    fn runtime_cooldown_key(&self) -> Option<String> {
-        Some(self.provider_runtime_cooldown_key(self.active_provider()))
+    fn execution_identity(&self) -> Option<jcode_provider_core::ExecutionIdentity> {
+        Some(self.slot_execution_identity(self.active_provider()))
     }
 
     fn serving_oauth_account_label(&self) -> Option<String> {

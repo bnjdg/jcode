@@ -1,6 +1,35 @@
 use crate::{ModelRoute, normalize_copilot_model_name};
 use std::borrow::Cow;
 
+/// What kind of runtime serves the active slot.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ExecutionKind {
+    /// openrouter.ai itself (an aggregator routing to upstream providers).
+    OpenRouter,
+    /// A direct OpenAI-compatible endpoint profile (z.ai, Azure, NIM, custom).
+    OpenAiCompatible,
+    /// Any other first-party provider runtime.
+    Native,
+}
+
+/// Stable per-runtime identity used for keying state. See
+/// `Provider::execution_identity`.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ExecutionIdentity {
+    pub kind: ExecutionKind,
+    /// Pool/cooldown key: `openrouter`, a profile id like `zai`, or the
+    /// provider key for native runtimes.
+    pub key: String,
+    /// Human label such as `OpenRouter` or `Z.AI`.
+    pub label: String,
+}
+
+impl ExecutionIdentity {
+    pub fn is_openai_compatible(&self) -> bool {
+        self.kind == ExecutionKind::OpenAiCompatible
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ActiveProvider {
     Claude,

@@ -57,10 +57,10 @@ pub use reasoning::{
     inferred_reasoning_efforts, split_antigravity_model_effort,
 };
 pub use selection::{
-    ActiveProvider, ProviderAvailability, auto_default_provider, cli_provider_arg_for_session_key,
-    dedupe_model_routes, explicit_model_provider_prefix, fallback_sequence,
-    model_name_for_provider, parse_provider_hint, provider_from_model_key, provider_key,
-    provider_label, strip_own_model_prefix,
+    ActiveProvider, ExecutionIdentity, ExecutionKind, ProviderAvailability, auto_default_provider,
+    cli_provider_arg_for_session_key, dedupe_model_routes, explicit_model_provider_prefix,
+    fallback_sequence, model_name_for_provider, parse_provider_hint, provider_from_model_key,
+    provider_key, provider_label, strip_own_model_prefix,
 };
 
 use anyhow::Result;
@@ -204,11 +204,14 @@ pub trait Provider: Send + Sync {
         None
     }
 
-    /// Key under which runtime unavailability (quota/cooldown) for the
-    /// currently active execution slot is recorded. Compatible profiles that
-    /// share the OpenRouter slot (z.ai, custom endpoints) must not poison the
-    /// real OpenRouter key, so multi-provider runtimes override this.
-    fn runtime_cooldown_key(&self) -> Option<String> {
+    /// Identity of the runtime that actually serves requests right now.
+    ///
+    /// `name()` is the execution slot/protocol name and stays fixed (the
+    /// OpenRouter slot also runs direct OpenAI-compatible profiles such as
+    /// z.ai, Azure or custom endpoints). Anything that keys per-provider state
+    /// (cooldowns, auto-switch pool membership, error labels) must use this
+    /// instead, so a z.ai quota error is never recorded against OpenRouter.
+    fn execution_identity(&self) -> Option<ExecutionIdentity> {
         None
     }
 
