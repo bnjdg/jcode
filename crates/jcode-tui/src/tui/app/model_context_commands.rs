@@ -61,6 +61,7 @@ pub(in crate::tui::app) fn handle_model_command(app: &mut App, trimmed: &str) ->
                 let active_model = app.finalize_model_switch(model_name);
                 let auth_suffix = switched_model_account_suffix(
                     app.provider.active_auth_method_label(),
+                    app.provider.serving_oauth_account_label().as_deref(),
                     app.provider.active_oauth_account_email().as_deref(),
                 );
                 app.push_display_message(DisplayMessage {

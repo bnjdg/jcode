@@ -7,22 +7,38 @@ mod switched_model_account_suffix_tests {
     #[test]
     fn email_is_masked() {
         assert_eq!(
-            switched_model_account_suffix(Some("OAuth"), Some("jeremy@gmail.com")),
+            switched_model_account_suffix(Some("OAuth"), None, Some("jeremy@gmail.com")),
             " (via OAuth · j***y@gmail.com)"
         );
         assert_eq!(
-            switched_model_account_suffix(Some("OAuth"), Some("me@example.com")),
+            switched_model_account_suffix(Some("OAuth"), None, Some("me@example.com")),
             " (via OAuth · m*@example.com)"
+        );
+    }
+
+    #[test]
+    fn account_label_is_shown() {
+        assert_eq!(
+            switched_model_account_suffix(Some("OAuth"), Some("claude-otter"), None),
+            " (via OAuth · claude-otter)"
+        );
+        assert_eq!(
+            switched_model_account_suffix(
+                Some("OAuth"),
+                Some("claude-otter"),
+                Some("jeremy@gmail.com")
+            ),
+            " (via OAuth · claude-otter · j***y@gmail.com)"
         );
     }
 
     #[test]
     fn no_email_keeps_existing_suffix() {
         assert_eq!(
-            switched_model_account_suffix(Some("API key"), None),
+            switched_model_account_suffix(Some("API key"), None, None),
             " (via API key)"
         );
-        assert_eq!(switched_model_account_suffix(None, Some("  ")), "");
+        assert_eq!(switched_model_account_suffix(None, Some(" "), Some("  ")), "");
     }
 }
 

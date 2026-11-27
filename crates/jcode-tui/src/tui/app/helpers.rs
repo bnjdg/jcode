@@ -868,17 +868,26 @@ pub(super) fn fast_mode_default_message(default_enabled: bool, default_label: &s
 /// account is recognizable without exposing the full address on screen.
 pub(crate) fn switched_model_account_suffix(
     auth_label: Option<&str>,
+    account_label: Option<&str>,
     oauth_email: Option<&str>,
 ) -> String {
     let email = oauth_email
         .map(str::trim)
         .filter(|email| !email.is_empty())
         .map(mask_email);
-    match (auth_label, email) {
-        (Some(label), Some(email)) => format!(" (via {label} · {email})"),
-        (Some(label), None) => format!(" (via {label})"),
-        (None, Some(email)) => format!(" ({email})"),
-        (None, None) => String::new(),
+    let account = account_label
+        .map(str::trim)
+        .filter(|label| !label.is_empty() && !label.chars().any(char::is_control));
+    let parts: Vec<String> = auth_label
+        .map(|label| format!("via {label}"))
+        .into_iter()
+        .chain(account.map(str::to_string))
+        .chain(email)
+        .collect();
+    if parts.is_empty() {
+        String::new()
+    } else {
+        format!(" ({})", parts.join(" · "))
     }
 }
 

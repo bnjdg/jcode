@@ -534,6 +534,7 @@ impl App {
             Ok(active_model) => {
                 let suffix = switched_model_account_suffix(
                     self.provider.active_auth_method_label(),
+                    self.provider.serving_oauth_account_label().as_deref(),
                     self.provider.active_oauth_account_email().as_deref(),
                 );
                 let message = self.confirmed_failover_message(&active_model, &suffix);
@@ -945,6 +946,7 @@ impl App {
                 self.finalize_model_switch(&next_model);
                 let auth_suffix = switched_model_account_suffix(
                     self.provider.active_auth_method_label(),
+                    self.provider.serving_oauth_account_label().as_deref(),
                     self.provider.active_oauth_account_email().as_deref(),
                 );
                 self.push_display_message(DisplayMessage::system(format!(

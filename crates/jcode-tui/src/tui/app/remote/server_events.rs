@@ -2698,6 +2698,9 @@ fn handle_server_event_inner(
                     let suffix = crate::tui::app::helpers::switched_model_account_suffix(
                         app.remote_resolved_credential
                             .map(|credential| credential.auth_method_label()),
+                        app.remote_provider_oauth_account_label
+                            .as_deref()
+                            .filter(|_| is_oauth),
                         app.remote_provider_oauth_email
                             .as_ref()
                             .filter(|_| is_oauth)

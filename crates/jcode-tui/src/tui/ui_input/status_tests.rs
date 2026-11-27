@@ -243,6 +243,7 @@ fn overscroll_merges_cloud_machine_with_dir_and_fits_narrow() {
         context: None,
         account_remaining: None,
         auth: None,
+        account: None,
         provider: None,
         model: Some("Opus".into()),
         effort: None,
@@ -271,6 +272,7 @@ fn overscroll_context_shows_small_bar_and_counts_and_compacts_when_narrow() {
         context: Some((74_000, 256_000)),
         account_remaining: None,
         auth: None,
+        account: None,
         provider: None,
         model: Some("Opus".into()),
         effort: None,
@@ -922,6 +924,7 @@ fn overscroll_omits_duplicate_trailing_effort_suffix_but_keeps_swarm() {
         context: None,
         account_remaining: None,
         auth: None,
+        account: None,
         provider: Some("Antigravity".to_string()),
         model: Some("Gemini 4 Neon Low".to_string()),
         effort: Some("low".to_string()),
@@ -949,5 +952,46 @@ fn overscroll_omits_duplicate_trailing_effort_suffix_but_keeps_swarm() {
         swarm_rendered.contains("Gemini 4 Neon Low")
             && swarm_rendered.contains(crate::tui::app::effort_display_label("swarm")),
         "expected swarm effort label to remain visible, got: {swarm_rendered}"
+    );
+}
+
+#[test]
+fn overscroll_shows_oauth_account_label_and_drops_it_first_when_narrow() {
+    let facts = OverscrollFacts {
+        machine: None,
+        dir: Some("~/jcode".into()),
+        branch: None,
+        git: None,
+        context: None,
+        account_remaining: None,
+        auth: overscroll_auth_label(crate::tui::info_widget::AuthMethod::AnthropicOAuth),
+        account: overscroll_account_label(
+            crate::tui::info_widget::AuthMethod::AnthropicOAuth,
+            Some("claude-otter".into()),
+        ),
+        provider: Some("Claude".into()),
+        model: Some("Opus 5.5".into()),
+        effort: None,
+    };
+    let text = |spans: &[Span<'_>]| spans.iter().map(|s| s.content.as_ref()).collect::<String>();
+    let (wide, fits) = overscroll_fit_facts(&facts, 200);
+    assert!(fits);
+    assert!(text(&wide).contains("OAuth · claude-otter"), "{}", text(&wide));
+    // Narrow widths drop the label before the auth chip, and never wrap.
+    for width in 10..60 {
+        let (spans, _) = overscroll_fit_facts(&facts, width);
+        let rendered = text(&spans);
+        assert!(
+            unicode_width::UnicodeWidthStr::width(rendered.as_str()) <= width,
+            "{width}: {rendered}"
+        );
+    }
+    // API keys never show an account label.
+    assert_eq!(
+        overscroll_account_label(
+            crate::tui::info_widget::AuthMethod::AnthropicApiKey,
+            Some("claude-otter".into())
+        ),
+        None
     );
 }

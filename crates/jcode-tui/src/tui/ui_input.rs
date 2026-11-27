@@ -1107,6 +1107,7 @@ pub(super) fn draw_overscroll_status(frame: &mut Frame, app: &dyn TuiState, area
         context: overscroll_context_usage(&data),
         account_remaining: overscroll_account_remaining(&data),
         auth: overscroll_auth_label(data.auth_method),
+        account: overscroll_account_label(data.auth_method, app.startup_oauth_account_label()),
         provider: (!provider.is_empty() && !overscroll_is_runtime_placeholder(&provider))
             .then(|| overscroll_provider_display(&provider)),
         model: (!model.is_empty() && !overscroll_is_placeholder(&model))
@@ -1161,6 +1162,7 @@ pub(crate) fn preview_overscroll_line_for_host(
         context: overscroll_context_usage(data),
         account_remaining: overscroll_account_remaining(data),
         auth: overscroll_auth_label(data.auth_method),
+        account: None,
         provider: data
             .provider_name
             .as_ref()
@@ -1203,6 +1205,8 @@ struct OverscrollFacts {
     context: Option<(usize, usize)>,
     account_remaining: Option<u8>,
     auth: Option<(&'static str, Color)>,
+    /// Saved OAuth account label serving this session (e.g. `claude-otter`).
+    account: Option<String>,
     provider: Option<String>,
     model: Option<String>,
     effort: Option<String>,
@@ -1234,7 +1238,8 @@ struct OverscrollLevels {
 const OVERSCROLL_LADDER: &[fn(&mut OverscrollLevels)] = &[
     |l| l.account_bar = 1, // drop account bar before shortening other facts
     |l| l.context_bar = 1, // keep token counts when the context bar cannot fit
-    |l| l.auth = 1,        // hide auth ("OAuth"/"API key")
+    |l| l.auth = 1,        // "OAuth · claude-otter" -> "OAuth"
+    |l| l.auth = 2,        // hide auth ("OAuth"/"API key")
     |l| l.git = 1,         // "~3 +1 ?2 ↑1" -> "±6 ↑1"
     |l| l.branch = 1,      // long branch -> 12 chars
     |l| l.provider = 1,    // hide provider
@@ -1335,13 +1340,16 @@ fn overscroll_fact_spans(
         out.push(spans);
     }
 
-    if levels.auth == 0
+    if levels.auth <= 1
         && let Some((label, color)) = facts.auth
     {
-        out.push(vec![Span::styled(
-            label.to_string(),
-            Style::default().fg(color),
-        )]);
+        let mut group = vec![Span::styled(label.to_string(), Style::default().fg(color))];
+        if levels.auth == 0
+            && let Some(account) = &facts.account
+        {
+            group.push(Span::styled(format!(" · {account}"), Style::default().fg(color)));
+        }
+        out.push(group);
     }
 
     if levels.provider == 0
@@ -1621,6 +1629,26 @@ fn overscroll_provider_display(provider: &str) -> String {
         "antigravity" => "Antigravity".to_string(),
         _ => provider.to_string(),
     }
+}
+
+/// Saved OAuth account label for the status line. API-key auth has no label.
+fn overscroll_account_label(
+    method: crate::tui::info_widget::AuthMethod,
+    label: Option<String>,
+) -> Option<String> {
+    use crate::tui::info_widget::AuthMethod;
+    if !matches!(
+        method,
+        AuthMethod::AnthropicOAuth
+            | AuthMethod::OpenAIOAuth
+            | AuthMethod::CopilotOAuth
+            | AuthMethod::GeminiOAuth
+    ) {
+        return None;
+    }
+    label
+        .map(|label| label.trim().to_string())
+        .filter(|label| !label.is_empty() && !label.chars().any(char::is_control))
 }
 
 fn overscroll_auth_label(

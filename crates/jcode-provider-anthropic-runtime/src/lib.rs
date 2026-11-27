@@ -1505,6 +1505,31 @@ impl Provider for AnthropicProvider {
             .clone()
     }
 
+    fn serving_oauth_account_label(&self) -> Option<String> {
+        if self.active_resolved_credential() != Some(jcode_provider_core::ResolvedCredential::Oauth)
+        {
+            return None;
+        }
+        if let Some(label) = self.oauth_account_label() {
+            return Some(label);
+        }
+        let accounts = auth::claude::list_accounts().ok()?;
+        let cached = self.credentials.try_read().ok()?;
+        match cached.as_ref() {
+            Some(cached) => accounts.into_iter().find_map(|account| {
+                let matches = (!cached.access_token.is_empty()
+                    && account.access == cached.access_token)
+                    || (!cached.refresh_token.is_empty()
+                        && account.refresh == cached.refresh_token);
+                matches.then_some(account.label)
+            }),
+            // Unbound sessions load the active saved account whenever one
+            // exists, so it names the account that will serve.
+            None if !accounts.is_empty() => auth::claude::active_account_label(),
+            None => None,
+        }
+    }
+
     fn active_oauth_account_email(&self) -> Option<String> {
         if self.active_resolved_credential() != Some(jcode_provider_core::ResolvedCredential::Oauth)
         {
