@@ -287,9 +287,10 @@ fn decide_mode_defaults_to_fast_path() {
         decide_picker_init_mode(None, None, Multiplexer::Herdr, None),
         PickerInitMode::Fast
     );
+    // Bare terminal that did not advertise a protocol: ask it directly.
     assert_eq!(
         decide_picker_init_mode(None, None, Multiplexer::None, None),
-        PickerInitMode::Fast
+        PickerInitMode::Probe
     );
     for term_program in [
         None,
@@ -305,7 +306,12 @@ fn decide_mode_defaults_to_fast_path() {
         Some(" Orca "),
     ] {
         assert_eq!(
-            decide_picker_init_mode(None, None, Multiplexer::None, term_program),
+            decide_picker_init_mode(
+                None,
+                Some(ProtocolType::Kitty),
+                Multiplexer::None,
+                term_program
+            ),
             PickerInitMode::Fast,
             "{term_program:?}"
         );

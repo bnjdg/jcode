@@ -219,14 +219,18 @@ fn parse_env_bool(raw: &str) -> Option<bool> {
 ///   Multiplexer users can opt into the probe with `JCODE_MERMAID_PICKER_PROBE=1`.
 pub(super) fn decide_picker_init_mode(
     probe_override: Option<bool>,
-    _env_protocol: Option<ProtocolType>,
+    env_protocol: Option<ProtocolType>,
     multiplexer: Multiplexer,
     term_program: Option<&str>,
 ) -> PickerInitMode {
-    if probe_override.unwrap_or(
-        multiplexer == Multiplexer::None
-            && term_program.is_some_and(|program| program.eq_ignore_ascii_case("Orca")),
-    ) {
+    // Outside a multiplexer, an env miss means the terminal did not advertise
+    // itself (e.g. VTE-derived terminals that still speak Kitty graphics).
+    // Ask it directly: a bare terminal answers the device-attributes query
+    // immediately, so this costs well under a millisecond.
+    let default_probe = multiplexer == Multiplexer::None
+        && (env_protocol.is_none()
+            || term_program.is_some_and(|program| program.eq_ignore_ascii_case("Orca")));
+    if probe_override.unwrap_or(default_probe) {
         PickerInitMode::Probe
     } else {
         PickerInitMode::Fast
