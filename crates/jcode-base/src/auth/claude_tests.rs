@@ -756,8 +756,11 @@ fn saved_active_account_wins_over_trusted_claude_code_file() {
     .unwrap();
 
     let creds = load_credentials().unwrap();
+    // Explicitly picking the default-login route must still reach it.
+    let default_creds = load_default_login_credentials().unwrap();
     crate::config::Config::invalidate_cache();
     assert_eq!(creds.refresh_token, "otter-refresh");
+    assert_eq!(default_creds.refresh_token, "claude-code-refresh");
     assert_eq!(active_account_label().as_deref(), Some("claude-otter"));
 }
 

@@ -988,15 +988,34 @@ impl AnthropicProvider {
     }
 
     fn load_oauth_credentials(&self) -> Result<auth::claude::ClaudeCredentials> {
+        if self.uses_default_login() {
+            return auth::claude::load_default_login_credentials();
+        }
         match self.oauth_account_label() {
             Some(label) => auth::claude::load_credentials_for_account(&label),
             None => auth::claude::load_credentials(),
         }
     }
 
+    /// Label used to refresh and persist tokens. The default login refreshes
+    /// under [`auth::claude::DEFAULT_LOGIN_BINDING`], which never persists into
+    /// a saved account.
     fn oauth_refresh_label(&self) -> Option<String> {
+        if self.uses_default_login() {
+            return Some(auth::claude::DEFAULT_LOGIN_BINDING.to_string());
+        }
         self.oauth_account_label()
             .or_else(auth::claude::active_account_label)
+    }
+
+    /// True when the session explicitly picked the generic default-login
+    /// route instead of a saved account.
+    fn uses_default_login(&self) -> bool {
+        self.oauth_account
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_deref()
+            == Some(auth::claude::DEFAULT_LOGIN_BINDING)
     }
 
     fn catalog_scope_for_route(&self, oauth: bool) -> String {
@@ -1075,6 +1094,9 @@ impl AnthropicProvider {
 
             let active_label = self.oauth_refresh_label();
             let refreshed = match active_label.as_deref() {
+                Some(auth::claude::DEFAULT_LOGIN_BINDING) => {
+                    oauth::refresh_claude_default_login_tokens(&fresh_creds.refresh_token).await
+                }
                 Some(label) => {
                     oauth::refresh_claude_tokens_for_account(&fresh_creds.refresh_token, label)
                         .await
@@ -1482,8 +1504,14 @@ impl Provider for AnthropicProvider {
     }
 
     fn set_oauth_account(&self, label: Option<&str>) -> Result<()> {
-        if let Some(label) = label {
-            auth::claude::load_credentials_for_account(label)?;
+        match label {
+            Some(auth::claude::DEFAULT_LOGIN_BINDING) => {
+                auth::claude::load_default_login_credentials()?;
+            }
+            Some(label) => {
+                auth::claude::load_credentials_for_account(label)?;
+            }
+            None => {}
         }
         let mut cached = self.credentials.try_write().map_err(|_| {
             anyhow::anyhow!("Cannot change Claude account while credentials are in use")
@@ -1498,17 +1526,23 @@ impl Provider for AnthropicProvider {
         Ok(())
     }
 
+    /// Saved account bound to this runtime. The default-login binding is not
+    /// a saved account, so it reads as unbound here.
     fn oauth_account_label(&self) -> Option<String> {
         self.oauth_account
             .read()
             .unwrap_or_else(|p| p.into_inner())
             .clone()
+            .filter(|label| label != auth::claude::DEFAULT_LOGIN_BINDING)
     }
 
     fn serving_oauth_account_label(&self) -> Option<String> {
         if self.active_resolved_credential() != Some(jcode_provider_core::ResolvedCredential::Oauth)
         {
             return None;
+        }
+        if self.uses_default_login() {
+            return auth::claude::default_login_label();
         }
         if let Some(label) = self.oauth_account_label() {
             return Some(label);
@@ -1789,7 +1823,12 @@ impl Provider for AnthropicProvider {
             reasoning_effort: Arc::new(std::sync::RwLock::new(self.stored_reasoning_effort())),
             service_tier: Arc::new(std::sync::RwLock::new(self.service_tier())),
             credentials: Arc::new(RwLock::new(None)),
-            oauth_account: std::sync::RwLock::new(self.oauth_account_label()),
+            oauth_account: std::sync::RwLock::new(
+                self.oauth_account
+                    .read()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .clone(),
+            ),
             credential_mode: Arc::new(RwLock::new(self.credential_mode_snapshot())),
             request_credential: Arc::new(AtomicU8::new(0)),
             max_tokens_override: self.max_tokens_override,
@@ -1945,6 +1984,9 @@ async fn force_refresh_oauth_token(
         token
     } else {
         let loaded = match account_label.as_deref() {
+            Some(auth::claude::DEFAULT_LOGIN_BINDING) => {
+                auth::claude::load_default_login_credentials()
+            }
             Some(label) => auth::claude::load_credentials_for_account(label),
             None => auth::claude::load_credentials(),
         }
@@ -1956,6 +1998,9 @@ async fn force_refresh_oauth_token(
     };
 
     let result = match account_label.as_deref() {
+        Some(auth::claude::DEFAULT_LOGIN_BINDING) => {
+            oauth::refresh_claude_default_login_tokens(&refresh_token).await
+        }
         Some(label) => oauth::refresh_claude_tokens_for_account(&refresh_token, label).await,
         None => oauth::refresh_claude_tokens(&refresh_token).await,
     };

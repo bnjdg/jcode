@@ -779,6 +779,28 @@ async fn refresh_claude_tokens_inner(
     refresh_token: &str,
     label: Option<&str>,
 ) -> Result<OAuthTokens> {
+    let oauth_tokens = exchange_claude_refresh_token(refresh_token).await?;
+    let save_label = label.map(ToString::to_string).unwrap_or_else(|| {
+        claude_auth::active_account_label().unwrap_or_else(claude_auth::primary_account_label)
+    });
+    save_claude_tokens_for_account(&oauth_tokens, &save_label)?;
+    Ok(oauth_tokens)
+}
+
+/// Refresh the default (non-saved) Claude login without persisting it into
+/// any saved jcode account, which would overwrite another account's tokens.
+pub async fn refresh_claude_default_login_tokens(refresh_token: &str) -> Result<OAuthTokens> {
+    crate::auth::refresh_state::ensure_refresh_allowed(
+        "claude",
+        refresh_token,
+        "Sign in again with Claude Code.",
+    )?;
+    let result = exchange_claude_refresh_token(refresh_token).await;
+    crate::auth::refresh_state::record_refresh_outcome("claude", refresh_token, &result);
+    result
+}
+
+async fn exchange_claude_refresh_token(refresh_token: &str) -> Result<OAuthTokens> {
     let scoped_result =
         send_claude_refresh_request(refresh_token, Some(claude::REFRESH_SCOPES)).await;
     let tokens = match scoped_result {
@@ -811,12 +833,6 @@ async fn refresh_claude_tokens_inner(
         id_token: None,
         scopes,
     };
-
-    let save_label = label.map(ToString::to_string).unwrap_or_else(|| {
-        claude_auth::active_account_label().unwrap_or_else(claude_auth::primary_account_label)
-    });
-    save_claude_tokens_for_account(&oauth_tokens, &save_label)?;
-
     Ok(oauth_tokens)
 }
 

@@ -2089,8 +2089,17 @@ impl Provider for MultiProvider {
                 jcode_provider_core::DualAuthProvider::Anthropic => self.anthropic_provider(),
                 jcode_provider_core::DualAuthProvider::OpenAI => self.openai_provider(),
             };
+            // The generic Claude OAuth route is listed as the default login
+            // when one exists beside saved accounts (see catalog_routes).
+            // Bind it explicitly so it never silently serves a saved account.
+            let binding = (route.provider == jcode_provider_core::DualAuthProvider::Anthropic
+                && prefix == "claude-oauth"
+                && crate::auth::claude::default_login_label().is_some()
+                && crate::auth::claude::list_accounts()
+                    .is_ok_and(|accounts| !accounts.is_empty()))
+            .then_some(crate::auth::claude::DEFAULT_LOGIN_BINDING);
             if let Some(runtime) = runtime {
-                runtime.set_oauth_account(None)?;
+                runtime.set_oauth_account(binding)?;
             }
         }
 

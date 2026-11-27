@@ -283,7 +283,7 @@ struct OpenCodeAnthropicAuth {
     expires: i64,
 }
 
-fn claude_code_path() -> Result<PathBuf> {
+pub fn claude_code_path() -> Result<PathBuf> {
     crate::storage::user_home_path(".claude/.credentials.json")
 }
 
@@ -775,9 +775,6 @@ pub fn is_max_subscription() -> bool {
 /// Load credentials for the active Anthropic account.
 /// Falls through Claude Code -> jcode accounts -> OpenCode, preferring non-expired tokens.
 pub fn load_credentials() -> Result<ClaudeCredentials> {
-    let now_ms = chrono::Utc::now().timestamp_millis();
-
-    let mut expired_candidates: Vec<(&str, ClaudeCredentials)> = Vec::new();
 
     // Saved jcode accounts own the identity of unbound sessions: the active
     // label drives cooldowns, usage, the auto-switch pool and token refresh.
@@ -788,6 +785,20 @@ pub fn load_credentials() -> Result<ClaudeCredentials> {
     if let Ok(creds) = load_jcode_credentials() {
         return Ok(creds);
     }
+    load_default_login_credentials()
+}
+
+/// Runtime binding label meaning "serve the default (non-saved) login".
+/// Contains `:` so it can never collide with a saved account label or travel
+/// through `claude-oauth@label:model` route specs.
+pub const DEFAULT_LOGIN_BINDING: &str = ":default-login";
+
+/// Credentials from the default login only: approved Claude Code file,
+/// `CLAUDE_CODE_OAUTH_TOKEN`, OpenCode or other external sources. Never a
+/// saved jcode account, so picking the generic route really serves it.
+pub fn load_default_login_credentials() -> Result<ClaudeCredentials> {
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let mut expired_candidates: Vec<(&str, ClaudeCredentials)> = Vec::new();
 
     if claude_code_path()
         .ok()

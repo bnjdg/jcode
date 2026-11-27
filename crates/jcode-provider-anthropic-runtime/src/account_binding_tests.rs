@@ -10,6 +10,12 @@ struct AccountSandbox {
 impl AccountSandbox {
     fn new() -> Self {
         let home = tempfile::tempdir().unwrap();
+        // The account store refuses group/world-accessible directories.
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(home.path(), std::fs::Permissions::from_mode(0o700))
+                .unwrap();
+        }
         let previous_home = std::env::var_os("JCODE_HOME");
         let previous_runtime = std::env::var_os("JCODE_RUNTIME_PROVIDER");
         let previous_account = auth::claude::get_active_account_override();
@@ -223,4 +229,45 @@ async fn oauth_account_binding_survives_global_switch_refresh_and_fork() {
         provider.get_access_token().await.is_err(),
         "removed pinned account must not use cached bearer"
     );
+}
+
+/// Picking the generic default-login route must serve the external login even
+/// when a saved account is active, and must report that login, not the saved one.
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn default_login_binding_serves_external_login_not_saved_account() {
+    let _lock = jcode_base::storage::lock_test_env();
+    let _sandbox = AccountSandbox::new();
+    let saved = save_account("claude-otter", "otter-access", "otter-refresh");
+    auth::claude::set_active_account(&saved).unwrap();
+    let path = auth::claude::claude_code_path().unwrap();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &path,
+        r#"{"claudeAiOauth":{"accessToken":"default-access","refreshToken":"default-refresh","expiresAt":4102444800000}}"#,
+    )
+    .unwrap();
+    jcode_base::config::Config::allow_external_auth_source_for_path(
+        auth::claude::CLAUDE_CODE_AUTH_SOURCE_ID,
+        &path,
+    )
+    .unwrap();
+    jcode_base::config::Config::invalidate_cache();
+
+    let provider = AnthropicProvider::new();
+    provider
+        .set_credential_mode(AnthropicCredentialMode::OAuth)
+        .unwrap();
+    assert_eq!(provider.get_access_token().await.unwrap().0, "otter-access");
+
+    provider
+        .set_oauth_account(Some(auth::claude::DEFAULT_LOGIN_BINDING))
+        .unwrap();
+    assert_eq!(provider.get_access_token().await.unwrap().0, "default-access");
+    assert_eq!(provider.oauth_account_label(), None);
+    assert_eq!(
+        provider.serving_oauth_account_label().as_deref(),
+        Some("Claude Code")
+    );
+    jcode_base::config::Config::invalidate_cache();
 }
