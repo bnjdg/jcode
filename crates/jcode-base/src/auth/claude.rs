@@ -779,6 +779,16 @@ pub fn load_credentials() -> Result<ClaudeCredentials> {
 
     let mut expired_candidates: Vec<(&str, ClaudeCredentials)> = Vec::new();
 
+    // Saved jcode accounts own the identity of unbound sessions: the active
+    // label drives cooldowns, usage, the auto-switch pool and token refresh.
+    // Serving a different login (e.g. a live ~/.claude file for another
+    // account) under that label made one account's limits block the other
+    // and refreshed the wrong account. An expired saved token is refreshed by
+    // its own label, so it still wins over external sources.
+    if let Ok(creds) = load_jcode_credentials() {
+        return Ok(creds);
+    }
+
     if claude_code_path()
         .ok()
         .map(|path| {
@@ -812,13 +822,6 @@ pub fn load_credentials() -> Result<ClaudeCredentials> {
             return Ok(creds);
         }
         expired_candidates.push(("claude-native", creds));
-    }
-
-    if let Ok(creds) = load_jcode_credentials() {
-        if creds.expires_at > now_ms {
-            return Ok(creds);
-        }
-        expired_candidates.push(("jcode", creds));
     }
 
     if opencode_path()

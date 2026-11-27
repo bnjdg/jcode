@@ -714,3 +714,75 @@ impl Drop for EnvStringGuard {
         }
     }
 }
+
+/// A trusted live Claude Code login for a different account must not be served
+/// under the active saved jcode label. Otherwise one account's limits mark the
+/// other as exhausted and refreshes target the wrong account.
+#[test]
+fn saved_active_account_wins_over_trusted_claude_code_file() {
+    let _lock = crate::storage::lock_test_env();
+    let temp = tempfile::TempDir::new().unwrap();
+    jcode_core::fs::set_directory_permissions_owner_only(temp.path()).unwrap();
+    let _home = EnvVarGuard::set("JCODE_HOME", temp.path());
+    crate::config::Config::invalidate_cache();
+    set_active_account_override(None);
+
+    let path = claude_code_path().unwrap();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &path,
+        r#"{"claudeAiOauth":{"accessToken":"claude-code-access","refreshToken":"claude-code-refresh","expiresAt":4102444800000,"subscriptionType":"pro"}}"#,
+    )
+    .unwrap();
+    crate::config::Config::allow_external_auth_source_for_path(CLAUDE_CODE_AUTH_SOURCE_ID, &path)
+        .unwrap();
+    crate::config::Config::invalidate_cache();
+
+    // Saved token is expired: it must still win (refresh by its own label)
+    // instead of silently switching to the other account's live token.
+    save_auth_file(&JcodeAuthFile {
+        anthropic_accounts: vec![AnthropicAccount {
+            label: "claude-otter".into(),
+            access: "otter-access".into(),
+            refresh: "otter-refresh".into(),
+            expires: 1,
+            email: None,
+            subscription_type: Some("max".into()),
+            scopes: Vec::new(),
+        }],
+        active_anthropic_account: Some("claude-otter".into()),
+        anthropic: None,
+    })
+    .unwrap();
+
+    let creds = load_credentials().unwrap();
+    crate::config::Config::invalidate_cache();
+    assert_eq!(creds.refresh_token, "otter-refresh");
+    assert_eq!(active_account_label().as_deref(), Some("claude-otter"));
+}
+
+/// With no saved accounts, a trusted Claude Code login is still used.
+#[test]
+fn trusted_claude_code_file_used_when_no_saved_accounts() {
+    let _lock = crate::storage::lock_test_env();
+    let temp = tempfile::TempDir::new().unwrap();
+    jcode_core::fs::set_directory_permissions_owner_only(temp.path()).unwrap();
+    let _home = EnvVarGuard::set("JCODE_HOME", temp.path());
+    crate::config::Config::invalidate_cache();
+    set_active_account_override(None);
+
+    let path = claude_code_path().unwrap();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &path,
+        r#"{"claudeAiOauth":{"accessToken":"claude-code-access","refreshToken":"claude-code-refresh","expiresAt":4102444800000}}"#,
+    )
+    .unwrap();
+    crate::config::Config::allow_external_auth_source_for_path(CLAUDE_CODE_AUTH_SOURCE_ID, &path)
+        .unwrap();
+    crate::config::Config::invalidate_cache();
+
+    let creds = load_credentials().unwrap();
+    crate::config::Config::invalidate_cache();
+    assert_eq!(creds.refresh_token, "claude-code-refresh");
+}
