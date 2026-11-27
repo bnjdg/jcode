@@ -46,6 +46,20 @@ impl super::MultiProvider {
             _ => Self::provider_key(provider).to_string(),
         }
     }
+
+    /// Human label for the active execution slot. Compatible profiles report
+    /// their own name (e.g. Z.AI) instead of the shared OpenRouter slot name.
+    pub(super) fn provider_runtime_label(&self, provider: ActiveProvider) -> String {
+        if provider == ActiveProvider::OpenRouter
+            && let Some((name, _, _)) = self
+                .active_openrouter_execution_provider()
+                .and_then(|runtime| runtime.direct_openai_compatible_route_parts())
+            && !name.is_empty()
+        {
+            return name;
+        }
+        Self::provider_label(provider).to_string()
+    }
 }
 
 pub(super) fn multi_account_provider_kind(

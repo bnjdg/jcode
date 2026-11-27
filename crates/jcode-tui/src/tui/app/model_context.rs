@@ -134,6 +134,11 @@ impl App {
             ("claude" | "openai", _) => {
                 anyhow::bail!("Source credential is unknown. Use /model to switch manually.")
             }
+            ("openrouter", _) => self
+                .provider
+                .direct_openai_compatible_route_parts()
+                .and_then(|(_, method, _)| jcode_provider_core::route_pool_key(&method))
+                .unwrap_or_else(|| provider.to_string()),
             _ => provider.to_string(),
         };
         let api_key = source_key.ends_with("-api")
