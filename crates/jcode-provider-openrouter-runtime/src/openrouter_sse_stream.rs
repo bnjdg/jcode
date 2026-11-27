@@ -34,10 +34,19 @@ fn http_status_hint(status: u16, api_base: &str, model: &str) -> &'static str {
         402 => {
             "Hint: this is a billing limit, not a network problem. The key's balance or token allowance is used up: raise the limit or top up in the provider's dashboard, use another key, or switch to another provider with /model."
         }
+        // Rate or usage limit. The provider's own message (shown above)
+        // usually says when it resets.
+        429 => {
+            "Hint: the provider's rate or usage limit was hit, not a network problem. Wait for the reset shown above, or switch to another model or provider with /model."
+        }
         // Local servers (Ollama, LM Studio) answer 404 for a model that is
         // not installed or loaded, which their own hint already explains.
         404 if !is_local => {
             "Hint: the endpoint or model was not found. Check that the base URL includes the API version (usually /v1) and that the model exists on the provider."
+        }
+        // The server answered, so connectivity advice would mislead.
+        400 | 405..=428 | 430..=499 if !is_local => {
+            "Hint: the provider rejected the request. See its message above."
         }
         // The provider answered, so this is server-side overload or failure,
         // not connectivity (#1596). These are retried before surfacing.
@@ -273,6 +282,13 @@ async fn stream_response(
         let status = response.status();
         let retry_after = jcode_provider_core::retry_after::retry_after(response.headers());
         let body = jcode_base::util::http_error_body(response, "HTTP error").await;
+        // Lead with what the provider actually said (e.g. "Usage limit
+        // reached for 5 hour ...") so failover notes and the UI show it
+        // instead of a generic "request failed".
+        let headline = match jcode_provider_core::provider_error::provider_error_message(&body) {
+            Some(message) => format!("{request_kind} request failed ({status}): {message}"),
+            None => format!("{request_kind} request failed"),
+        };
         let hint = if azure_responses {
             match status.as_u16() {
                 401 | 402 | 403 | 500..=599 => http_status_hint(status.as_u16(), &api_base, &model),
@@ -288,7 +304,7 @@ async fn stream_response(
         };
         return Err(jcode_provider_core::retry_after::error_with_retry_after(
             format!(
-                "{request_kind} request failed\n  endpoint: {}\n  model: {}\n  auth: {}\n  status: {}\n  response: {}\n{}",
+                "{headline}\n  endpoint: {}\n  model: {}\n  auth: {}\n  status: {}\n  response: {}\n{}",
                 url,
                 model,
                 auth.label(),
@@ -660,6 +676,15 @@ mod tests {
             assert!(!hint.contains("network connectivity"), "{status}: {hint}");
         }
         assert!(http_status_hint(404, "https://api.example.com/v1", "m").contains("/v1"));
+        // Rate/usage limits and other 4xx answers are not network problems.
+        for status in [400u16, 422, 429] {
+            let hint = http_status_hint(status, "https://api.z.ai/api/coding/paas/v4", "glm-5.3");
+            assert!(!hint.contains("network connectivity"), "{status}: {hint}");
+        }
+        assert!(
+            http_status_hint(429, "https://api.z.ai/api/coding/paas/v4", "glm-5.3")
+                .contains("usage limit")
+        );
         // Local servers keep their own advice (e.g. `ollama pull` for a 404).
         assert!(
             http_status_hint(404, "http://localhost:11434/v1", "llama3.2").contains("ollama pull")
