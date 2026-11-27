@@ -204,6 +204,14 @@ pub trait Provider: Send + Sync {
         None
     }
 
+    /// Key under which runtime unavailability (quota/cooldown) for the
+    /// currently active execution slot is recorded. Compatible profiles that
+    /// share the OpenRouter slot (z.ai, custom endpoints) must not poison the
+    /// real OpenRouter key, so multi-provider runtimes override this.
+    fn runtime_cooldown_key(&self) -> Option<String> {
+        None
+    }
+
     /// Saved OAuth account this runtime's cached credential actually belongs
     /// to, bound or not. For display and usage attribution only; an unbound
     /// session keeps the login it loaded even after the global account moves.

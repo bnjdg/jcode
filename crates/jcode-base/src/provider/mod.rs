@@ -371,8 +371,13 @@ impl MultiProvider {
             let account = self
                 .selected_account_for_provider(provider)
                 .or_else(|| active_account_label_for_provider(provider));
+            let key = if provider == ActiveProvider::OpenRouter {
+                self.provider_runtime_cooldown_key(provider)
+            } else {
+                Self::provider_key(provider).to_string()
+            };
             models::record_provider_unavailable_for_account_label(
-                Self::provider_key(provider),
+                &key,
                 account.as_deref(),
                 reason,
             );
@@ -1929,6 +1934,10 @@ impl Provider for MultiProvider {
 
     fn oauth_account_label(&self) -> Option<String> {
         self.selected_account_for_provider(self.active_provider())
+    }
+
+    fn runtime_cooldown_key(&self) -> Option<String> {
+        Some(self.provider_runtime_cooldown_key(self.active_provider()))
     }
 
     fn serving_oauth_account_label(&self) -> Option<String> {

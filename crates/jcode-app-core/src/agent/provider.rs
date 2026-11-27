@@ -115,6 +115,14 @@ impl Agent {
             _ => return,
         };
         let label = self.provider.oauth_account_label();
+        // Compatible profiles (z.ai, custom endpoints) share the OpenRouter
+        // slot. Record under the profile key so a z.ai quota error never
+        // blocks real OpenRouter models after a model switch.
+        let openrouter_key = (provider == "openrouter").then(|| {
+            self.provider
+                .runtime_cooldown_key()
+                .unwrap_or_else(|| "openrouter".to_string())
+        });
         let (key, label) = match (
             provider,
             self.provider.active_resolved_credential(),
@@ -132,6 +140,7 @@ impl Agent {
                 ("anthropic-api", None)
             }
             ("openai" | "claude", _, _) => return,
+            ("openrouter", _, _) => (openrouter_key.as_deref().unwrap_or("openrouter"), None),
             (single, _, _) => (single, None),
         };
         if crate::provider::provider_unavailability_detail_for_account_label(key, label).is_none() {
